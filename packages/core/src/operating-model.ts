@@ -211,8 +211,24 @@ export const regulatorFor = (key: string): RegulatorDef | null => REGULATORS.fin
  * countries" answerable rather than a footnote. Health needs the DHA; everything
  * insurance-shaped needs the broking licence.
  */
-export function regulatorsForProductLine(line: ProductLineKey): readonly RegulatorDef[] {
-  const scope = PRODUCT_LINES[line].requiresRegulatorScope;
+export function regulatorsForProductLine(line: ProductLineKey | string): readonly RegulatorDef[] {
+  // **`line` arrives from a database column, not from the type system.**
+  //
+  // `signal_creatives.product_line` is `text()`, and `brief.productLine` is whatever a
+  // caller stored — so this receives values that are not `ProductLineKey` in practice.
+  // The first version indexed `PRODUCT_LINES[line]` unguarded and threw
+  // `TypeError: Cannot read properties of undefined (reading 'requiresRegulatorScope')`
+  // on any unrecognised value, which then surfaced as `PartialCreativesError` two
+  // frames away in creative generation. A lookup keyed by a string must answer for
+  // strings it has never seen.
+  //
+  // Returning `[]` is the correct answer and not a silent failure: **no regulator
+  // covers a line the platform does not know**, which is the same refusal the four
+  // lending lines get for having no regulator on file. It is what `seedAuthorisations`
+  // already relies on — a regulator with no number seeds nothing.
+  const scope = (PRODUCT_LINES as Record<string, { requiresRegulatorScope?: RegulatorDef["scope"] | null } | undefined>)[
+    line
+  ]?.requiresRegulatorScope;
   return scope ? REGULATORS.filter((r) => r.scope === scope) : [];
 }
 

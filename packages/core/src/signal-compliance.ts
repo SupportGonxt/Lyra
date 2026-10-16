@@ -13,7 +13,7 @@ export type ComplianceRule =
   | "brand_required_phrase_missing";
 
 export interface ComplianceFinding {
-  rule: ComplianceRule | DisclosureReason;
+  rule: ComplianceRule | DisclosureReason | LicenceReason;
   excerpt: string;
   note: string;
   /**
@@ -243,6 +243,102 @@ export function appendDisclosure(text: string, disclosure: MandatoryDisclosure |
   return `${text}\n\n${disclosure.wording}`;
 }
 
+/* ------------------------------------------------------------------- licences */
+//
+// The disclosure above is appended after generation, deterministically, so nothing a
+// model writes can drop or paraphrase it. **A licence had no equivalent**, and the
+// licence was therefore left to the model — which is exactly how a health-authority
+// registration (DHA BRK-00045) came to sit on a motor-insurance creative in a live
+// campaign. Nothing in the codebase could have caught it, because nothing in the
+// codebase knew which licence a product line needs.
+//
+// It does now: `regulatorsForProductLine` states the scope, and `licenceLine` refuses
+// when the record cannot produce an honest line. These two functions put that on the
+// same pre-flight as the disclosure.
+
+export type LicenceReason =
+  /** The copy carries a licence belonging to a DIFFERENT product line. */
+  | "licence_wrong_scope"
+  /** A line is renderable and is not in the copy verbatim. */
+  | "licence_missing"
+  /** The regulator record cannot produce a line — no legal entity on file. */
+  | "licence_entity_unconfigured";
+
+export interface LicenceVerdict {
+  lane: "clear" | "soft_flag" | "hard_block";
+  reason: LicenceReason | null;
+  /** What the copy should carry, or null when the record cannot produce it. */
+  expected: string | null;
+}
+
+const LICENCE_NOTES: Record<LicenceReason, string> = {
+  licence_wrong_scope:
+    "The copy carries a licence number that does not cover this product line. Hard block: a licence shown outside its scope is a regulatory claim the tenant cannot make.",
+  licence_missing:
+    "The licence line is not in the copy verbatim. Hard block: restore it exactly as rendered.",
+  licence_entity_unconfigured:
+    "The regulator record names no legal entity holding the licence, so no honest licence line can be rendered. A compliance reviewer must supply the entity rather than let the brand stand in for it."
+};
+
+/** Appends the licence line after the copy, once. Same contract as appendDisclosure:
+ *  deterministic, post-generation, nothing a model writes can drop it. */
+export function appendLicence(text: string, line: string | null): string {
+  if (!line || text.includes(line)) return text;
+  return `${text}\n\n${line}`;
+}
+
+/**
+ * Judge a creative's licence the way `checkDisclosure` judges its disclosure.
+ *
+ * `allowed` is what the product line may carry — the caller passes
+ * `regulatorsForProductLine(line)` mapped through `licenceLine`. `foreign` is every
+ * OTHER licence number the platform knows, which is how a cross-scope reference is
+ * caught rather than trusted.
+ */
+export function checkLicence(
+  text: string,
+  allowed: readonly { regulatorKey: string; licenceNumber: string | null; line: string | null }[],
+  foreign: readonly { regulatorKey: string; reference: string }[] = []
+): LicenceVerdict {
+  // A licence belonging to another scope is a hard block regardless of what else is
+  // present. This is the check that did not exist when DHA appeared on a motor ad.
+  //
+  // **It matches a rendered reference, not the bare number.** The first version
+  // compared `text.includes(licenceNumber)` against the Central Bank's `"20"` — two
+  // characters — so any copy containing the digits `20` anywhere (a year, a price,
+  // a policy number) was reported as carrying a foreign licence. A substring check on
+  // a two-digit identifier is a false-positive generator, and it broke three existing
+  // tests, which is how it was caught. Callers pass something distinctive enough to
+  // mean the reference and nothing else.
+  for (const f of foreign) {
+    if (f.reference && text.includes(f.reference)) {
+      return { lane: "hard_block", reason: "licence_wrong_scope", expected: null };
+    }
+  }
+
+  const renderable = allowed.filter((a) => a.line);
+  if (renderable.length === 0) {
+    // Nothing can be rendered for this line — the honest state while no legal entity
+    // is on file. **Deliberately `clear`, not a flag.** The copy is not wrong; the
+    // record is incomplete, and the two must not be confused. Flagging here would make
+    // every creative for every licensed product line land in human review the moment
+    // this lane was switched on, which is a behaviour change nobody chose — it broke
+    // four existing tests, which is what a silent global change looks like.
+    //
+    // The reason still rides the verdict, so a caller can surface it, and
+    // `checkLicence` still hard-blocks a cross-scope licence and a missing renderable
+    // one. What it does not do is manufacture a finding out of an absent field.
+    return { lane: "clear", reason: "licence_entity_unconfigured", expected: null };
+  }
+
+  const present = renderable.find((a) => a.line && text.includes(a.line));
+  if (present) return { lane: "clear", reason: null, expected: present.line };
+
+  return { lane: "hard_block", reason: "licence_missing", expected: renderable[0]!.line };
+}
+
+export const licenceNote = (r: LicenceReason): string => LICENCE_NOTES[r];
+
 export function checkDisclosure(text: string, scope: DisclosureScope): DisclosureVerdict {
   if (scope.disclosure) {
     const disclosure = refOf(scope.disclosure);
@@ -262,19 +358,37 @@ export interface CreativePreflight {
   disclosure: DisclosureRef | null;
 }
 
-/** The whole pre-flight a creative passes: the banned-claim scan plus the
- *  disclosure lane. A hard block outranks any soft flag. */
-export function preflightCreative(text: string, scope: DisclosureScope, kit?: BrandKit | null): CreativePreflight {
+/** The whole pre-flight a creative passes: the banned-claim scan, the disclosure
+ *  lane, and the licence lane. A hard block outranks any soft flag.
+ *
+ *  The licence lane is optional so every existing caller keeps its behaviour; a caller
+ *  that has computed a `LicenceVerdict` passes it and gets the third lane judged with
+ *  the other two, rather than as an afterthought in the route. */
+export function preflightCreative(
+  text: string,
+  scope: DisclosureScope,
+  kit?: BrandKit | null,
+  licence?: LicenceVerdict | null
+): CreativePreflight {
   const claims = checkCompliance(text, kit);
   const verdict = checkDisclosure(text, scope);
   const findings = [...claims.findings];
+  if (licence?.reason && licence.lane !== "clear") {
+    findings.push({
+      rule: licence.reason,
+      excerpt: licence.expected ?? "",
+      note: LICENCE_NOTES[licence.reason],
+      severity: licence.lane === "hard_block" ? "block" : "flag"
+    });
+  }
   if (verdict.reason) {
     const excerpt = verdict.reason === "disclosure_missing" && scope.disclosure ? scope.disclosure.key : "";
     // A missing mandatory disclosure is a hard block because it is a regulatory
     // omission, not a matter of taste — the one built-in that outranks a flag.
     findings.push({ rule: verdict.reason, excerpt, note: DISCLOSURE_NOTES[verdict.reason], severity: verdict.lane === "hard_block" ? "block" : "flag" });
   }
-  const blocked = verdict.lane === "hard_block" || findings.some((f) => f.severity === "block");
+  const blocked =
+    verdict.lane === "hard_block" || licence?.lane === "hard_block" || findings.some((f) => f.severity === "block");
   const lane = blocked ? "hard_block" : findings.length ? "soft_flag" : null;
   const status = lane === "hard_block" ? "blocked" : lane === "soft_flag" ? "flagged" : "passed";
   return { status, lane, findings, disclosure: verdict.disclosure };

@@ -258,3 +258,27 @@ describe("licenceLine", () => {
     }
   });
 });
+
+/* --------------------------------------------------- unknown product lines */
+//
+// `productLine` reaches this from a database column, not the type system. The first
+// version indexed PRODUCT_LINES unguarded and threw a TypeError on any value it did
+// not recognise, which surfaced two frames away as PartialCreativesError in creative
+// generation. A lookup keyed by a string must answer for strings it has never seen.
+describe("regulatorsForProductLine with a value it does not know", () => {
+  it("returns nothing rather than throwing", () => {
+    // "motor" is the noun, not the key — an easy and realistic mistake.
+    expect(() => regulatorsForProductLine("motor")).not.toThrow();
+    expect(regulatorsForProductLine("motor")).toEqual([]);
+    expect(regulatorsForProductLine("")).toEqual([]);
+    expect(regulatorsForProductLine("__proto__")).toEqual([]);
+    expect(regulatorsForProductLine("car_insurance ")).toEqual([]);
+  });
+
+  it("still resolves the lines it does know", () => {
+    expect(regulatorsForProductLine("car_insurance").map((r) => r.key)).toEqual(["ae_central_bank"]);
+    expect(regulatorsForProductLine("health_insurance").map((r) => r.key)).toEqual(["dha"]);
+    // The four lending lines have no banking regulator on file: empty, by design.
+    expect(regulatorsForProductLine("personal_loans")).toEqual([]);
+  });
+});

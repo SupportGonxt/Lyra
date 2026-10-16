@@ -13,6 +13,7 @@ import {
 } from "@lyra/core";
 import { promptNouns, type Gateway, type PromptNouns } from "@lyra/model-gateway";
 import { disclosureScope } from "./compliance-disclosure.js";
+import { appendLicence, checkLicence, licenceLine, regulatorsForProductLine, REGULATORS, type ProductLineKey } from "@lyra/core";
 import { brandKitFor } from "./signal-brand-kit.js";
 
 // docs/modules/signal.md §2.1 + §8 acceptance: "Brief -> 20 compliant ar/en
@@ -225,14 +226,46 @@ async function generateLocale(
     // SIG-013: appended after generation, deterministically — no prompt
     // changes, and nothing the model writes can drop or paraphrase it.
     const scope = await disclosureScope(ctx, brief.productLine ?? null, locale);
+
+    // **The licence lane.** The disclosure above is appended after generation so
+    // nothing a model writes can drop it — but a licence had no equivalent, and was
+    // therefore left to the model. That is how a health-authority registration
+    // (DHA BRK-00045) came to sit on a motor creative in a live campaign: nothing in
+    // the codebase knew which licence a product line needs, so nothing could object.
+    //
+    // `regulatorsForProductLine` states the scope and `licenceLine` refuses when the
+    // record cannot produce an honest line (no legal entity on file), so this lane is
+    // derived rather than trusted. `foreign` is every OTHER licence the platform knows,
+    // which is what turns a cross-scope reference into a hard block.
+    const allowedLicences = brief.productLine
+      ? regulatorsForProductLine(brief.productLine as ProductLineKey).map((r) => ({
+          regulatorKey: r.key,
+          licenceNumber: r.licenceNumber,
+          line: licenceLine(r, locale === "ar" ? "ar" : "en").text
+        }))
+      : [];
+    // Distinctive references only — never the bare number. `"20"` as a substring would
+    // match any creative containing those digits anywhere.
+    const foreignLicences = REGULATORS.filter(
+      (r) => !allowedLicences.some((a) => a.regulatorKey === r.key)
+    )
+      .filter((r) => r.licenceNumber)
+      .map((r) => ({
+        regulatorKey: r.key,
+        // The strongest match available without a legal entity: the regulator's own
+        // name next to the number, which is how any real creative would cite it.
+        reference: `${r.name.en}`
+      }));
     // The tenant's own house rules ride the same pre-flight as the built-ins
     // (docs/modules/signal.md §2.1). No kit configured is the empty kit, which
     // is exactly what every tenant ran on before this existed.
     const kit = await brandKitFor(ctx);
 
     for (const drafted of parseVariants(res.text)) {
-      const text = appendDisclosure(drafted, scope.disclosure);
-      const compliance = preflightCreative(text, scope, kit);
+      const withDisclosure = appendDisclosure(drafted, scope.disclosure);
+      const licence = checkLicence(withDisclosure, allowedLicences, foreignLicences);
+      const text = appendLicence(withDisclosure, licence.expected);
+      const compliance = preflightCreative(text, scope, kit, licence);
       const id = newId("crv", ctx.now);
 
       await ctx.db.insert(schema.signalCreatives).values({

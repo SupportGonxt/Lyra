@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { checkCompliance, checkOutreachDraft, preflightCreative, tenantPatternProblem } from "./signal-compliance.js";
+import { checkCompliance, checkOutreachDraft, preflightCreative, tenantPatternProblem, appendLicence, checkLicence } from "./signal-compliance.js";
 
 // The pre-flight every creative and every personal draft passes. Its eval
 // (model-gateway/evals/signal, evals/outreach-draft) scores it from outside;
@@ -217,5 +217,68 @@ describe("preflightCreative with a kit", () => {
     const result = preflightCreative("Cover your car today", scope, null);
     expect(result.status).toBe("blocked");
     expect(result.findings[0]!.rule).toBe("disclosure_missing");
+  });
+});
+
+/* -------------------------------------------------------------- the licence lane */
+//
+// This lane did not exist, and its absence is on the record: a health-authority
+// registration (DHA BRK-00045) sat on a motor-insurance creative in a live campaign,
+// because nothing in the codebase knew which licence a product line needs.
+describe("checkLicence", () => {
+  const allowed = [{ regulatorKey: "ae_central_bank", licenceNumber: "20", line: "ACME LLC — regulated by the Central Bank of the UAE, registration #20" }];
+  const foreign = [{ regulatorKey: "dha", reference: "Dubai Health Authority" }];
+
+  it("hard-blocks a licence belonging to another scope", () => {
+    // The exact error a campaign shipped with.
+    const v = checkLicence("Motor cover. Dubai Health Authority, BRK-00045.", allowed, foreign);
+    expect(v.lane).toBe("hard_block");
+    expect(v.reason).toBe("licence_wrong_scope");
+  });
+
+  it("clears when the copy carries the allowed line verbatim", () => {
+    const v = checkLicence(`Motor cover.\n\n${allowed[0]!.line}`, allowed, foreign);
+    expect(v.lane).toBe("clear");
+    expect(v.reason).toBeNull();
+  });
+
+  it("hard-blocks when a renderable line is absent", () => {
+    const v = checkLicence("Motor cover, no licence at all.", allowed, foreign);
+    expect(v.lane).toBe("hard_block");
+    expect(v.reason).toBe("licence_missing");
+  });
+
+  it("does NOT flag when the record cannot render a line — the copy is not wrong", () => {
+    // entityName is null for both live regulators. Flagging here would put every
+    // creative for every licensed line into human review the moment the lane was
+    // switched on — which broke four tests and is what a silent global change looks
+    // like. The reason still rides the verdict.
+    const v = checkLicence("Motor cover.", [{ regulatorKey: "ae_central_bank", licenceNumber: "20", line: null }], foreign);
+    expect(v.lane).toBe("clear");
+    expect(v.reason).toBe("licence_entity_unconfigured");
+    expect(v.expected).toBeNull();
+  });
+
+  it("does not read a stray two-digit number as a foreign licence", () => {
+    // The first version compared text.includes(licenceNumber) and the Central Bank's is
+    // "20" — two characters — so any year or figure was reported as carrying a foreign
+    // licence. Copy with no licence line SHOULD still block, but for it being absent,
+    // never for the wrong scope. That distinction is the whole test.
+    const v = checkLicence("Renew by 2026 and save on your 2020 model.", allowed, foreign);
+    expect(v.reason).toBe("licence_missing");
+    expect(v.reason).not.toBe("licence_wrong_scope");
+  });
+});
+
+describe("appendLicence", () => {
+  it("appends once, and is idempotent", () => {
+    const line = "ACME LLC — regulated by the Central Bank of the UAE, registration #20";
+    const once = appendLicence("Motor cover.", line);
+    expect(once).toContain(line);
+    expect(appendLicence(once, line)).toBe(once);
+  });
+
+  it("changes nothing when there is no line to append", () => {
+    expect(appendLicence("Motor cover.", null)).toBe("Motor cover.");
   });
 });
