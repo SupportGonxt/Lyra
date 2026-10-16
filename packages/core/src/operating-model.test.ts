@@ -14,8 +14,7 @@ import {
   regulatorsForProductLine,
   supportedProductLines,
   ungovernedMarkets,
-  type ProductLineKey
-} from "./operating-model.js";
+  type ProductLineKey, licenceLine, type RegulatorDef } from "./operating-model.js";
 
 // The operating model the platform has to answer for: where we trade, under whose
 // licence, and through what process. Written after reading the client's own site,
@@ -182,6 +181,80 @@ describe("the catalogue and the operating model", () => {
       // Every mapped line is one a regulator is on file for, which is what makes
       // the bridge worth having: the register is populated from it.
       expect(regulatorsForProductLine(line).length, `${catalogue} -> ${line}`).toBeGreaterThan(0);
+    }
+  });
+});
+
+/* ------------------------------------------------------------------ licenceLine */
+//
+// These tests exist because a simulation of the acquisition output measured what a
+// licence line is worth, and what its absence costs. Naming the legal entity took
+// trust from 29/100 to 53 and "does it tell you who holds the licence?" from 0/3 to
+// 3/3. A separate test changed only the numeral form and moved trust from 32 to 31 —
+// nothing. So the entity is the load-bearing part, and it is NOT on file.
+//
+// The tests therefore pin the REFUSAL as hard as they pin the success. A formatter
+// that quietly fell back to the brand name would look green and be wrong.
+describe("licenceLine", () => {
+  const complete: RegulatorDef = {
+    key: "test_regulator",
+    name: { en: "the Test Authority", ar: "الهيئة التجريبية" },
+    scope: "insurance_broking",
+    licenceNumber: "99",
+    entityName: { en: "Example Insurance Broker LLC", ar: "مثال للتأمين ذ.م.م" },
+    registerRef: { en: "listed in the Test register", ar: "مُدرج في السجل التجريبي" },
+    obligations: []
+  };
+
+  it("refuses when the legal entity is not on file, and says so", () => {
+    const out = licenceLine({ ...complete, entityName: null });
+    expect(out.text).toBeNull();
+    expect(out.reason).toContain("entityName");
+    expect(out.missing).toContain("entityName");
+  });
+
+  it("never falls back to the regulator name or a brand", () => {
+    const out = licenceLine({ ...complete, entityName: null });
+    // The whole point: no line at all, rather than a plausible-looking wrong one.
+    expect(out.text).toBeNull();
+    expect(JSON.stringify(out)).not.toContain("Example Insurance Broker LLC");
+  });
+
+  it("refuses when the licence number is not on file", () => {
+    const out = licenceLine({ ...complete, licenceNumber: null });
+    expect(out.text).toBeNull();
+    expect(out.reason).toContain("licenceNumber");
+  });
+
+  it("renders a complete English line when every part exists", () => {
+    const out = licenceLine(complete, "en");
+    expect(out.text).toBe(
+      "Example Insurance Broker LLC — regulated by the Test Authority, registration #99" +
+        " — listed in the Test register"
+    );
+    expect(out.reason).toBeNull();
+  });
+
+  it("renders a complete Arabic line, in Arabic word order", () => {
+    const out = licenceLine(complete, "ar");
+    expect(out.text).toContain("مثال للتأمين ذ.م.م");
+    expect(out.text).toContain("رقم التسجيل 99");
+    expect(out.text).toContain("الهيئة التجريبية");
+  });
+
+  it("renders without a register pointer but reports it as missing", () => {
+    const out = licenceLine({ ...complete, registerRef: null });
+    expect(out.text).not.toBeNull();
+    expect(out.missing).toContain("registerRef");
+  });
+
+  it("refuses for BOTH live regulators, because neither has an entity on file", () => {
+    // The honest current state. If this test ever fails because entityName was filled
+    // in, that is good news — but it must be filled from a source, not guessed.
+    for (const r of REGULATORS) {
+      const out = licenceLine(r, "en");
+      expect(out.text, `${r.key} unexpectedly rendered a licence line`).toBeNull();
+      expect(out.reason).toContain("entityName");
     }
   });
 });

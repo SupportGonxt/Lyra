@@ -142,6 +142,32 @@ export interface RegulatorDef {
   scope: RegulatorScope;
   /** The registration the regulator issued, or null when it is not on file. */
   licenceNumber: string | null;
+  /**
+   * **The legal entity the licence is issued to**, per locale — null when it is not
+   * on file.
+   *
+   * This field exists because a simulation measured what its absence costs. A licence
+   * line naming only the regulator (`«رقم التسجيل ٢٠»`) scored **trust 29/100** and
+   * `knows who holds it` **0/3**; the same line naming the entity scored **trust 53**
+   * and **3/3**. The lift came from the entity, not from the number's format — a
+   * separate test moved Western `20` to Arabic-Indic `٢٠` and changed nothing
+   * (32 vs 31).
+   *
+   * Null is the honest state, not a gap to fill with the brand: "YallaCompare" is a
+   * trading name, and a licence is held by a legal person. `licenceLine` below refuses
+   * rather than printing one for the other.
+   */
+  entityName: { en: string; ar: string } | null;
+  /**
+   * **Where the licence can be checked** — a register, a lookup, a certificate
+   * reference. Null when nothing is on file.
+   *
+   * Also measured: the panel's top remaining objection after the entity was named was
+   * that there was nothing to verify. A register **described in words** without a
+   * pointer made trust *worse* (53 -> 37), so this must be something a reader can act
+   * on, not a claim that a register exists.
+   */
+  registerRef: { en: string; ar: string } | null;
   /** Obligations this licence carries. Descriptive, never an invented rule. */
   obligations: readonly string[];
 }
@@ -161,6 +187,10 @@ export const REGULATORS: readonly RegulatorDef[] = [
     scope: "insurance_broking",
     // Quoted from the client's own About page.
     licenceNumber: "20",
+    // Not on file. A licence is held by a legal person and this record names only a
+    // brand, so the entity must be supplied rather than inferred — see the field docs.
+    entityName: null,
+    registerRef: null,
     obligations: ["commission disclosure", "client money handling", "complaints reporting"]
   },
   {
@@ -168,6 +198,8 @@ export const REGULATORS: readonly RegulatorDef[] = [
     name: { en: "Dubai Health Authority", ar: "هيئة الصحة بدبي" },
     scope: "health_intermediary",
     licenceNumber: "BRK-00045",
+    entityName: null,
+    registerRef: null,
     obligations: ["intermediary registration", "health service provider feedback"]
   }
 ];
@@ -182,6 +214,70 @@ export const regulatorFor = (key: string): RegulatorDef | null => REGULATORS.fin
 export function regulatorsForProductLine(line: ProductLineKey): readonly RegulatorDef[] {
   const scope = PRODUCT_LINES[line].requiresRegulatorScope;
   return scope ? REGULATORS.filter((r) => r.scope === scope) : [];
+}
+
+/**
+ * A licence line for a creative or a footer — **or a refusal, with the reason.**
+ *
+ * A simulation of the acquisition output measured this precisely. The version that
+ * named only the regulator — `«وسيط تأمين مرخّص — مصرف الإمارات... رقم التسجيل ٢٠»` —
+ * scored **trust 29/100** and, asked "does it tell you which company the licence
+ * belongs to?", answered **0/3**. Naming the legal entity took the same line to
+ * **trust 53** and **3/3**. The lift was the entity; a separate test that changed only
+ * the numeral form (`20` -> `٢٠`) moved trust from 32 to 31, i.e. nothing.
+ *
+ * So the entity is the part that matters and the part this record does not have. The
+ * function therefore returns `text: null` with a reason rather than falling back to the
+ * brand — **"YallaCompare" is a trading name and a licence is held by a legal person**,
+ * and printing one where the other belongs is the same class of error as printing a
+ * health-authority registration on a motor policy, which a live campaign did once.
+ *
+ * `registerRef` is optional. Its absence does not refuse the line, because a complete
+ * licence line without a pointer is still true; but it is reported in `missing` so a
+ * caller can see what a reader would have no way to check.
+ */
+export interface LicenceLine {
+  locale: "en" | "ar";
+  /** The finished line, or null when this record cannot produce an honest one. */
+  text: string | null;
+  /** Why it refused. Null when it produced a line. */
+  reason: string | null;
+  /** What was absent. Empty when nothing was. */
+  missing: readonly string[];
+}
+
+export function licenceLine(regulator: RegulatorDef, locale: "en" | "ar" = "en"): LicenceLine {
+  const missing: string[] = [];
+  if (!regulator.licenceNumber) missing.push("licenceNumber");
+  if (!regulator.entityName) missing.push("entityName");
+  if (!regulator.registerRef) missing.push("registerRef");
+
+  if (!regulator.licenceNumber || !regulator.entityName) {
+    return {
+      locale,
+      text: null,
+      reason:
+        `cannot render a licence line for "${regulator.key}" in ${locale}: ` +
+        `${missing.filter((m) => m !== "registerRef").join(" and ")} not on file. ` +
+        "A licence is held by a legal person and this record names none, so the line " +
+        "refuses rather than naming the brand — see the field docs on entityName.",
+      missing
+    };
+  }
+
+  const entity = regulator.entityName[locale];
+  const regulatorName = regulator.name[locale];
+  const text =
+    locale === "ar"
+      ? `${entity} — وسيط مرخّص، ${regulatorName}، رقم التسجيل ${regulator.licenceNumber}`
+      : `${entity} — regulated by ${regulatorName}, registration #${regulator.licenceNumber}`;
+
+  return {
+    locale,
+    text: regulator.registerRef ? `${text} — ${regulator.registerRef[locale]}` : text,
+    reason: null,
+    missing
+  };
 }
 
 /* ------------------------------------------- product lines and their process */
