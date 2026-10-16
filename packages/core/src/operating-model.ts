@@ -359,7 +359,30 @@ export const PRODUCT_LINES = {
 
 export type ProductLineKey = keyof typeof PRODUCT_LINES;
 
-export const lifecycleFor = (line: ProductLineKey): LifecycleDef => LIFECYCLES[PRODUCT_LINES[line].lifecycle];
+/**
+ * A product line's process — or null when the platform does not know the line.
+ *
+ * **The same trap `regulatorsForProductLine` had, closed before it was sprung.**
+ * `PRODUCT_LINES[line].lifecycle` then `LIFECYCLES[...]` are two unguarded lookups, and
+ * `line` is the same input class in both functions: a value that arrives from a
+ * database column far more often than from the type system. The first caller to pass
+ * one would have got `Cannot read properties of undefined (reading 'lifecycle')`.
+ *
+ * Nothing calls this today — it is an unread export — so this is a latent trap rather
+ * than a live fault, and it is worth closing precisely because nobody is watching it.
+ *
+ * It returns **null rather than a default lifecycle**, which is the difference from
+ * `regulatorsForProductLine`: `[]` there is a true answer ("no regulator covers a line
+ * the platform does not know"), whereas silently handing back a lifecycle for an
+ * unrecognised line would invent a process. A caller that gets null must decide.
+ */
+export const lifecycleFor = (line: ProductLineKey | string): LifecycleDef | null => {
+  const known = (PRODUCT_LINES as Record<string, { lifecycle?: string } | undefined>)[line];
+  const lifecycle = known?.lifecycle;
+  return lifecycle
+    ? ((LIFECYCLES as Record<string, LifecycleDef | undefined>)[lifecycle] ?? null)
+    : null;
+};
 
 /** The lines the platform can carry today: the ones whose process it has. */
 export const supportedProductLines = (): readonly ProductLineKey[] =>

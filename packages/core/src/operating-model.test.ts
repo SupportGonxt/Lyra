@@ -119,8 +119,8 @@ describe("product lines and process", () => {
     // "twelve" without anyone counting the nav.
     const lines = Object.keys(PRODUCT_LINES) as ProductLineKey[];
     expect(lines).toHaveLength(11);
-    const insurance = lines.filter((l) => lifecycleFor(l).key === "insurance_policy");
-    const banking = lines.filter((l) => lifecycleFor(l).key === "lending_application");
+    const insurance = lines.filter((l) => lifecycleFor(l)?.key === "insurance_policy");
+    const banking = lines.filter((l) => lifecycleFor(l)?.key === "lending_application");
     expect(insurance).toHaveLength(7);
     expect(banking).toHaveLength(4);
   });
@@ -129,15 +129,17 @@ describe("product lines and process", () => {
     // The gap the domain-pack seam could not close: it swaps nouns, not a
     // lifecycle. A credit card is not bound.
     const lending = lifecycleFor("credit_cards");
-    expect(lending.key).toBe("lending_application");
-    expect(lending.stages).not.toContain("bind");
-    expect(lending.stages).toContain("disbursement");
-    expect(lending.artefact).toBe("facility");
-    expect(lending.placesRisk).toBe(false);
+    // It returns a lifecycle for a line it knows, and null for one it does not.
+    expect(lending).not.toBeNull();
+    expect(lending!.key).toBe("lending_application");
+    expect(lending!.stages).not.toContain("bind");
+    expect(lending!.stages).toContain("disbursement");
+    expect(lending!.artefact).toBe("facility");
+    expect(lending!.placesRisk).toBe(false);
   });
 
   it("keeps the insurance process intact for the lines that already work", () => {
-    expect(lifecycleFor("car_insurance").stages).toEqual(["quote", "bind", "policy", "renew"]);
+    expect(lifecycleFor("car_insurance")!.stages).toEqual(["quote", "bind", "policy", "renew"]);
     expect(LIFECYCLES.insurance_policy.placesRisk).toBe(true);
   });
 
@@ -280,5 +282,20 @@ describe("regulatorsForProductLine with a value it does not know", () => {
     expect(regulatorsForProductLine("health_insurance").map((r) => r.key)).toEqual(["dha"]);
     // The four lending lines have no banking regulator on file: empty, by design.
     expect(regulatorsForProductLine("personal_loans")).toEqual([]);
+  });
+});
+
+describe("lifecycleFor with a value it does not know", () => {
+  it("returns null rather than throwing", () => {
+    // Same input class as regulatorsForProductLine: a database string, not a key.
+    expect(() => lifecycleFor("motor")).not.toThrow();
+    expect(lifecycleFor("motor")).toBeNull();
+    expect(lifecycleFor("")).toBeNull();
+    expect(lifecycleFor("__proto__")).toBeNull();
+    expect(lifecycleFor("constructor")).toBeNull();
+  });
+
+  it("still resolves the lines it does know", () => {
+    expect(lifecycleFor("car_insurance")?.key).toBe("insurance_policy");
   });
 });
