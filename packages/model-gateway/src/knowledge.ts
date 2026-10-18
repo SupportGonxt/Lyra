@@ -161,6 +161,50 @@ const GULF_FACTS: readonly KnowledgeFact[] = [
     markets: []
   },
 
+  /* ------------------------------------ the client's own published position */
+  //
+  // Sourced from the client's own About page, retrieved 2026-10-16:
+  //   https://yallacompare.com/insurance/egy/en/about-us
+  // These are the facts a model cannot infer and must not recall. Distinct from the
+  // `market.tradeable.coverage` fact below, which describes what the PLATFORM has been
+  // configured with — the two disagree on Egypt, and the disagreement is real.
+  {
+    key: "market.egypt.regulator",
+    kind: "market",
+    statement:
+      "Egypt has a regulator on the client's own published record: GIG SAE, the group's brokerage, is licensed by the Financial Regulatory Authority (FRA) under registration number 10 for the year 2009, and yallacompare itself is registered with the FRA as a price comparison website under registration number 50348.",
+    source: "https://yallacompare.com/insurance/egy/en/about-us (retrieved 2026-10-16)",
+    asOf: "2026-10-16",
+    markets: ["EG"]
+  },
+  {
+    key: "product.group.parent",
+    kind: "product",
+    statement:
+      "The comparison platform sits inside an underwriting group. Gulf Insurance Group acquired a stake in yallacompare, so the group whose cover appears in the comparison also owns part of the site doing the comparing — which makes commission disclosure a structural question, not a matter of tone.",
+    source: "https://gulfinsgroup.com/media/gigs_acquisition_in_yallacompare_-_En_PR_Final.pdf; GIG mark published on https://yallacompare.com/insurance/egy/en/about-us (retrieved 2026-10-16)",
+    asOf: "2026-10-16",
+    markets: []
+  },
+  {
+    key: "product.origin.banking_first",
+    kind: "product",
+    statement:
+      "The business began as a finance comparison site in 2011 and added insurance because banking and insurance are bought together. That is why the catalogue carries four lending lines alongside the insurance ones, and why a lending application is modelled with its own lifecycle rather than as a policy.",
+    source: "https://yallacompare.com/insurance/egy/en/about-us (retrieved 2026-10-16); operating-model.ts PRODUCT_LINES",
+    asOf: "2026-10-16",
+    markets: []
+  },
+  {
+    key: "product.purchase.instant_issue",
+    kind: "product",
+    statement:
+      "The client's own claim is that a customer can buy online and have the policy issued instantly. Instant issuance is therefore part of the product's promise, and anything that implies a callback before cover exists contradicts what the site already tells buyers.",
+    source: "https://yallacompare.com/insurance/egy/en/about-us (retrieved 2026-10-16)",
+    asOf: "2026-10-16",
+    markets: ["AE", "EG"]
+  },
+
   /* -------------------------------------------------------------- shock */
   //
   // The failures, kept. A model that knows an aggregator earns a commission will still
