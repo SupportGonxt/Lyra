@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { extractNumbers, normalizeDigits, verifyGroundedClaims, verifyGroundedness } from "./narrator-verify.js";
+import { extractNumbers, normalizeDigits, verifyGroundedClaims, verifyGroundedness, requireGrounded } from "./narrator-verify.js";
 
 describe("verifyGroundedness", () => {
   it("passes text whose numbers all trace back to the context", () => {
@@ -111,5 +111,46 @@ describe("verifyGroundedClaims", () => {
       facts: [{ value: "1200", source: "GL" }]
     });
     expect(r.ok).toBe(true);
+  });
+});
+
+/* ------------------------------------------- requireGrounded (Aletheia integration) */
+//
+// Aletheia is wired into 3 of 18 AI engines. Adding the other fifteen is only safe if
+// wiring one WITHOUT its evidence fails loudly, because verifyGroundedness(text, []) has
+// no numbers to compare against: it passes any prose and rejects any figure, which reads
+// as "verified" on exactly the outputs most likely to be fabricated.
+describe("requireGrounded", () => {
+  const evidence = ["premium: 1250", "excess: 250"];
+
+  it("refuses to pass when there is no evidence at all", () => {
+    // The bug this wrapper exists for. Digitless prose with no evidence must NOT be ok.
+    const v = requireGrounded("Your cover is ready to review.", [], "refuse");
+    expect(v.ok).toBe(false);
+    expect(v.reason).toBe("no_evidence");
+    expect(v.action).toBe("refuse");
+  });
+
+  it("treats whitespace-only evidence the same as none", () => {
+    expect(requireGrounded("Prose.", ["", "  "], "flag").reason).toBe("no_evidence");
+  });
+
+  it("accepts a figure the evidence contains", () => {
+    const v = requireGrounded("Your premium is 1250 with a 250 excess.", evidence, "refuse");
+    expect(v.ok).toBe(true);
+    expect(v.reason).toBeNull();
+    expect(v.action).toBe("accept");
+  });
+
+  it("flags a figure the evidence does not contain", () => {
+    const v = requireGrounded("Your premium is 900.", evidence, "refuse");
+    expect(v.ok).toBe(false);
+    expect(v.reason).toBe("ungrounded");
+    expect(v.mismatches).toContain(900);
+    expect(v.action).toBe("refuse");
+  });
+
+  it("carries the caller's policy through, so advisory surfaces can flag not refuse", () => {
+    expect(requireGrounded("A premium of 900.", evidence, "flag").action).toBe("flag");
   });
 });

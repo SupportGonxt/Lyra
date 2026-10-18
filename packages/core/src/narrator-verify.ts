@@ -141,6 +141,54 @@ export function verifyGroundedness(text: string, contextLines: string[]): Ground
 }
 
 /**
+ * `verifyGroundedness` with the one failure it cannot see, made explicit.
+ *
+ * **An empty evidence list is not a pass.** `verifyGroundedness(text, [])` extracts numbers
+ * from the text, finds nothing to compare them against, and returns `ok: true` for any text
+ * that happens to contain no digits — and `ok: false` for any that does. So a call site that
+ * forgets its evidence gets a gate that:
+ *
+ *   - passes prose outright, and
+ *   - fails every figure,
+ *
+ * which reads as "verified" on exactly the outputs most likely to be fabricated. That is
+ * the failure `narrator-verify.ts:50-53` was written about, one layer up: *a gate that
+ * answers clean because it could not read the sentence reports a verification that never
+ * happened.*
+ *
+ * Aletheia integration is 15 engines, and each one needs its own evidence. This wrapper
+ * exists so that wiring one without evidence **fails loudly** instead of quietly passing,
+ * which is the only reason it is safe to add them one at a time.
+ *
+ * `policy` is the caller's answer to "what happens when this cannot be verified":
+ *   "refuse" — the output is withheld (orbit drafts, reserves, fraud scores)
+ *   "flag"   — the output stands and a human is told (advisory surfaces)
+ */
+export type GroundednessPolicy = "refuse" | "flag";
+
+export interface GroundednessVerdict extends GroundednessResult {
+  /** Why a verdict could not be reached, or null when it was. */
+  reason: "no_evidence" | "ungrounded" | null;
+  /** What the caller should do. "refuse" and "flag" both mean the output is not clean. */
+  action: "accept" | GroundednessPolicy;
+}
+
+export function requireGrounded(
+  text: string,
+  contextLines: readonly string[],
+  policy: GroundednessPolicy
+): GroundednessVerdict {
+  if (contextLines.length === 0 || contextLines.every((l) => l.trim() === "")) {
+    // Not a pass. A verifier with nothing to verify against has not verified anything.
+    return { ok: false, mismatches: [], reason: "no_evidence", action: policy };
+  }
+  const result = verifyGroundedness(text, [...contextLines]);
+  return result.ok
+    ? { ...result, reason: null, action: "accept" }
+    : { ...result, reason: "ungrounded", action: policy };
+}
+
+/**
  * ADR-0118. The grounded counterpart to `verifyNumericClaims`: when a
  * deterministic provider (Aletheia) assembles an answer from provenanced facts
  * instead of sampling prose, the verification moves from "every number matches
