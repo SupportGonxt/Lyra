@@ -21,7 +21,16 @@ import { DEFAULT_PACK, promptNouns, type PromptNouns } from "./vocabulary.js";
 //     prompt's context section and never touches `verifyGroundedness`.
 
 /** What kind of knowledge a fact is, so a caller can take a subset. */
-export type KnowledgeKind = "market" | "product" | "money" | "compliance" | "method" | "metric";
+/**
+ * `shock` is **institutional memory**: a failure this platform has already had, kept so a
+ * model reasons with it rather than rediscovering it. Distinct from `method` (how the work
+ * is done) because the value is in the mistake, not the procedure.
+ *
+ * Every entry below is a **recorded** defect with a source in this repository. None is a
+ * hypothetical, and none is a paraphrase of a model's recollection — the block is context,
+ * so it never has to be citable as evidence, but it still must be true.
+ */
+export type KnowledgeKind = "market" | "product" | "money" | "compliance" | "method" | "metric" | "shock";
 
 export interface KnowledgeFact {
   /** Stable id, `section.subject.detail` — the key a caller selects by. */
@@ -56,6 +65,39 @@ const ASOF = "2026-10-01";
  * a brief that is not generic.
  */
 const GULF_FACTS: readonly KnowledgeFact[] = [
+  /* -------------------------------------------------------------- shock */
+  //
+  // The failures, kept. A model that knows an aggregator earns a commission will still
+  // write a licence line that overstates what that licence covers unless it also knows
+  // this has happened here before.
+  {
+    key: "shock.numbers.arabic_indic",
+    kind: "shock",
+    statement:
+      "Two Arabic renewal drafts once carried a premium that did not match their quote: the verification gate compared raw strings, the digits were Arabic-Indic, and it found no numbers to check so it reported clean. Normalisation belongs in the one function every verifier extracts through, never at a call site.",
+    source: "packages/core/src/narrator-verify.ts:50-70; recorded at packages/core/src/seed/compliance.ts:965",
+    asOf: ASOF,
+    markets: []
+  },
+  {
+    key: "shock.verification.silent_pass",
+    kind: "shock",
+    statement:
+      "A gate that answers clean because it could not read the input is worse than no gate, because it reports a verification that never happened.",
+    source: "packages/core/src/narrator-verify.ts:50-53",
+    asOf: ASOF,
+    markets: []
+  },
+  {
+    key: "shock.licence.scope",
+    kind: "shock",
+    statement:
+      "A licence reference is only valid on the product lines its regulator scope covers: a health-intermediary registration shown on a motor product is a regulatory claim the tenant cannot make, and a licence line naming no legal entity reads to a buyer as a truncated placeholder rather than a credential.",
+    source: "packages/core/src/operating-model.ts (PRODUCT_LINES[].requiresRegulatorScope, licenceLine); ADR-0125",
+    asOf: ASOF,
+    markets: []
+  },
+
   /* ------------------------------------------------------------- market */
   {
     key: "market.uae.currency",
