@@ -49,6 +49,94 @@ export const CAMPAIGN_CHANNELS = [
 
 export type CampaignChannel = (typeof CAMPAIGN_CHANNELS)[number];
 
+/**
+ * **The base probability, derived from the evidence rather than estimated.**
+ *
+ * `CampaignOption.probability` was documented as *"the model's own 0-100 estimate"* and
+ * nothing checked it. A simulation of the acquisition output found exactly this: the
+ * planner reported 38 / 26 / 24 for three concepts, the panel scored them 18 / 13 / 12,
+ * and the ranking was right while the absolute numbers were roughly **2x optimistic**.
+ * A marketer is then asked to fund a number nobody derived.
+ *
+ * So the base is computed here from what is actually known, and an option may only
+ * adjust within `PROBABILITY_BAND` of it. Three things follow:
+ *
+ *   - the number is **reproducible** — the same evidence gives the same base;
+ *   - it is **inspectable** — `basis` names every input and its direction;
+ *   - it is **grounded** — every figure in it is already in the evidence, so the
+ *     groundedness gate has something to check against.
+ *
+ * **What this is not.** It is a prior, not a calibrated model. The weights are a stated
+ * judgement, not fitted numbers, and no outcome has been measured against them yet.
+ * The whole point of deriving it is that it becomes **recalibratable**: once the
+ * platform has scored prospects joined to binds, these weights have something to be
+ * fitted against. Until then a derived 40 is still an estimate — it is simply an
+ * estimate whose working is on the page.
+ *
+ * A null input contributes a neutral 50 and says so, rather than being silently
+ * dropped: an unmeasured factor must not quietly improve the case for spending.
+ */
+export const PROBABILITY_BAND = 15;
+
+export interface DerivedBase {
+  /** 0-100, clamped so no plan ever claims confidence it cannot have. */
+  probability: number;
+  /** Every input, its value and its direction. Doubles as groundedness evidence. */
+  basis: string[];
+}
+
+export function deriveBaseProbability(ev: CampaignPlanEvidence): DerivedBase {
+  const basis: string[] = [];
+  const or = (v: number | null, name: string): number => {
+    if (v === null || v === undefined) {
+      basis.push(`${name}: unmeasured, contributes a neutral 50`);
+      return 50;
+    }
+    basis.push(`${name}: ${v}`);
+    return v;
+  };
+
+  const demand = or(ev.momentum, "momentum");
+  const pressure = or(ev.competitionScore, "competitionScore");
+  const covered = or(ev.coverage, "coverage");
+
+  // Demand pulls up; competitive pressure and existing coverage both pull down, because
+  // a line the book already holds is the one with least left to win.
+  const freedom = 100 - pressure;
+  const whitespace = 100 - covered;
+  basis.push(`freedom to win: ${freedom} (100 - competitionScore)`);
+  basis.push(`white space: ${whitespace} (100 - coverage)`);
+  basis.push(`bookSize: ${ev.bookSize}`);
+
+  const raw = 0.45 * demand + 0.3 * freedom + 0.25 * whitespace;
+  // Never below 5 or above 85: a campaign plan that says "certain" or "hopeless" is
+  // saying more than three unmeasured factors can support.
+  const probability = Math.max(5, Math.min(85, Math.round(raw)));
+  basis.push(`weighted 0.45 demand + 0.30 freedom + 0.25 white space = ${Math.round(raw)}, clamped to ${probability}`);
+  return { probability, basis };
+}
+
+/**
+ * Cap an option's probability at what the evidence can support — **upward only.**
+ *
+ * The finding this answers was the planner being **2x optimistic**: it reported 38/26/24
+ * where the panel scored 18/13/12. The defect is estimates that are too **high**, because
+ * those are the ones that get a campaign funded.
+ *
+ * So there is a ceiling and no floor. A model that wants to say "this approach will fail"
+ * may say so — pessimism is not the problem, and clamping it upward would flatten the
+ * ranking into three similar numbers, which destroys the one thing the panel agreed the
+ * planner got right. The floor is the global 5, so nothing claims impossibility either.
+ *
+ * The first version of this had a symmetric band and a test caught it: an option the
+ * model scored 27 was raised to 35 because the base was 50. That is the clamp inventing
+ * confidence, which is the opposite of the job.
+ */
+export function clampToDerived(estimate: number, base: number): number {
+  const ceiling = Math.min(85, base + PROBABILITY_BAND);
+  return Math.round(Math.max(5, Math.min(ceiling, estimate)));
+}
+
 export interface CampaignOption {
   /** Short internal name for the approach, <= 80 chars. */
   name: string;
