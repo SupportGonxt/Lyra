@@ -205,6 +205,58 @@ const GULF_FACTS: readonly KnowledgeFact[] = [
     markets: ["AE", "EG"]
   },
 
+  /* -------------------------------------------------- the measured KPIs */
+  //
+  // The catalogue is the snapshotter's own compute list, not a wish list — every key here
+  // is calculated from the tenant's book each period and lands in north_snapshots, which
+  // is also what Aletheia ingests. A model naming a metric outside this set is inventing
+  // one.
+  {
+    key: "metric.catalogue.thirty",
+    kind: "metric",
+    statement:
+      "Thirty metrics are computed from the book each period: volume (policies_issued, active_policies, open_claim_count); conversion (quote_to_bind_rate, quote_hit_rate, panel_response_rate); speed (quote_latency_p95); money (gwp_by_market, net_commission, gross_written_premium, net_written_premium, commission_per_policy); underwriting ratios (loss_ratio, expense_ratio, combined_ratio, reserve_adequacy, outstanding_reserve); acquisition (cac_per_policy, cost_per_lead, cost_per_acquisition, campaign_return_on_spend, whitespace_promotion_rate); operations (avg_handling_time_claims, avg_handling_time_cases, sla_breach_rate, ai_cost_per_case); retention (renewal_retention); channel (broker_channel_share); and autonomy (autopilot_uplift_bps).",
+    source: "apps/api/src/engines/north-snapshotter.ts (the compute list); north_snapshots is what ingestAletheia sends to Aletheia",
+    asOf: ASOF,
+    markets: []
+  },
+  {
+    key: "metric.acquisition.chain",
+    kind: "metric",
+    statement:
+      "Acquisition is a chain, not a number: a quote reaches the panel (panel_response_rate), the panel answers (quote_hit_rate), the quote becomes a policy (quote_to_bind_rate), a lead costs what it costs (cost_per_lead), and the customer is bought for cac_per_policy against campaign_return_on_spend. A campaign judged on clicks alone is judged on the one link in this chain that is not in it.",
+    source: "apps/api/src/engines/north-snapshotter.ts; docs/30 SIGNAL",
+    asOf: ASOF,
+    markets: []
+  },
+  {
+    key: "metric.underwriting.ratios",
+    kind: "metric",
+    statement:
+      "The three underwriting ratios are defined, not estimated: loss_ratio is claims over premium, expense_ratio is cost over premium, and combined_ratio is their sum. A combined ratio under 100 means underwriting made a profit before investment income; over 100 means the book paid out more than it took in.",
+    source: "apps/api/src/engines/north-snapshotter.ts (lossRatio, expenseRatio, combinedRatio)",
+    asOf: ASOF,
+    markets: []
+  },
+  {
+    key: "metric.autonomy.uplift",
+    kind: "metric",
+    statement:
+      "Autonomy is measured, not assumed: autopilot_uplift_bps is the basis-point difference an automated decision makes against the human baseline on the same work. Without a holdout there is no baseline, which is why metric.holdout is in this pack at all.",
+    source: "apps/api/src/engines/north-snapshotter.ts autopilotUpliftBps; metric.holdout",
+    asOf: ASOF,
+    markets: []
+  },
+  {
+    key: "product.models.schema_is_authority",
+    kind: "product",
+    statement:
+      "The data model is the database schema, not a diagram: roughly 170 tables under packages/db/src/schema, every one carrying tenant_id, and every query routed through withTenant. A model reasoning about what the platform stores should read the schema rather than recall a table list.",
+    source: "packages/db/src/schema/*.ts; CLAUDE.md rule 1 (tenancy first)",
+    asOf: ASOF,
+    markets: []
+  },
+
   /* -------------------------------------------------------------- shock */
   //
   // The failures, kept. A model that knows an aggregator earns a commission will still
