@@ -65,6 +65,102 @@ const ASOF = "2026-10-01";
  * a brief that is not generic.
  */
 const GULF_FACTS: readonly KnowledgeFact[] = [
+  /* ------------------------------------------- the platform's own machinery */
+  //
+  // Method, groundedness and the controls, each cited to the code that enforces it.
+  // A model planning acquisition without these writes a plan for a market that cannot
+  // quote, promising automation the approval floor forbids.
+  {
+    key: "market.tradeable.coverage",
+    kind: "market",
+    statement:
+      "Only the UAE is both licensed and rated, so it is the only market that can quote and bind today. Saudi Arabia and Egypt carry applied tax rates but no regulator on file, so they can price and cannot bind. Qatar, Kuwait, Bahrain, Oman, Jordan and Lebanon have neither a rate nor a licence and refuse by design.",
+    source: "operating-model.ts MARKETS (AE regulators ['ae_central_bank','dha']; the other eight status 'ungoverned', regulators []); packages/db/src/tax-rulepack.ts (AE, SA, EG only)",
+    asOf: ASOF,
+    markets: []
+  },
+  {
+    key: "compliance.authorisation.bind",
+    kind: "compliance",
+    statement:
+      "Binding a policy requires an active authorisation for that market and product line. A placement with none on file, or with a suspended, expired or not-yet-valid one, is refused rather than defaulted, and the authorisation register is never populated with a licence the tenant did not supply.",
+    source: "packages/core/src/seed/authorisations.ts; ADR-0125; apps/api/src/routes/axis.ts enforceAuthorisation",
+    asOf: ASOF,
+    markets: []
+  },
+  {
+    key: "method.grounding.context_vs_evidence",
+    kind: "method",
+    statement:
+      "A prompt carries two different things. Knowledge facts are CONTEXT: prose a model may reason from, never added to the groundedness check, so a knowledge fact cannot be cited as though the tenant's data stated it. Evidence is the tenant's own measured numbers, and every figure in an AI output must appear among them.",
+    source: "knowledge.ts:435-438; packages/core/src/narrator-verify.ts:137",
+    asOf: ASOF,
+    markets: []
+  },
+  {
+    key: "method.probability.derived",
+    kind: "method",
+    statement:
+      "A campaign option's probability is computed from evidence — demand momentum, competitive pressure and existing coverage — and the model's own estimate may only raise it to fifteen points above that base, never invent it. A plan whose reasons cite figures the evidence does not contain falls back to the deterministic plan.",
+    source: "packages/model-gateway/src/campaign-plan.ts deriveBaseProbability, clampToDerived",
+    asOf: ASOF,
+    markets: []
+  },
+  {
+    key: "method.licence.refuses",
+    kind: "method",
+    statement:
+      "A licence line is rendered only when the record holds a legal entity and a licence number for that regulator. Where the entity is not on file the platform emits no line at all rather than naming the brand, because a licence is held by a legal person; and the line is keyed to the product line, so a health-intermediary registration can never appear on a motor creative.",
+    source: "operating-model.ts licenceLine, regulatorsForProductLine; packages/core/src/signal-compliance.ts checkLicence",
+    asOf: ASOF,
+    markets: []
+  },
+  {
+    key: "compliance.disclosure.lanes",
+    kind: "compliance",
+    statement:
+      "A mandatory disclosure that is configured and missing from the copy is a hard block. A product line for which no disclosure has been configured is a soft flag into human review, not a block: the copy is not wrong, the tenant is incomplete. A placeholder is not compliance — an unfilled instruction reads as though the disclosure had been made.",
+    source: "packages/core/src/signal-compliance.ts checkDisclosure; ADR-0108",
+    asOf: ASOF,
+    markets: []
+  },
+  {
+    key: "compliance.autonomy.floor",
+    kind: "compliance",
+    statement:
+      "Sixteen actions can never be auto-approved, whatever a tenant's allowlist says: refund, payout, client-money transfer, partner settlement, success fee, manual journal, opening balance, year-end close, write-off, force close, period reopen, remit, surplus, credit note, claim settlement and escrow release. Marketing actions are not on that floor and a tenant may automate them.",
+    source: "packages/core/src/approvals.ts (neverAutoApprove; autoApproveProblem refuses the key)",
+    asOf: ASOF,
+    markets: []
+  },
+  {
+    key: "money.client_money.segregation",
+    kind: "money",
+    statement:
+      "Client money sits in its own account pair — the client-money asset and its matching liability — and the pair the invariant reads by code is 1010 and 2010. A transfer touching either is a dual-control action that can never be automated.",
+    source: "packages/db/src/schema/ledger.ts client_money_pair backfill; packages/core/src/approvals.ts ledger.client_money_transfer",
+    asOf: ASOF,
+    markets: []
+  },
+  {
+    key: "product.lifecycle.two_kinds",
+    kind: "product",
+    statement:
+      "There are two lifecycles, not one. An insurance policy moves quote, bind, policy, renew. A lending application is decided and disbursed — it is never bound, and its artefact is a facility rather than a policy. The seven insurance lines are the ones the platform can carry.",
+    source: "operating-model.ts LIFECYCLES, PRODUCT_LINES, supportedProductLines",
+    asOf: ASOF,
+    markets: []
+  },
+  {
+    key: "method.creative.formats",
+    kind: "method",
+    statement:
+      "Creative is modelled by kind — ad, landing page, email, social and video script — and each carries the product line whose mandatory disclosure it must show, so a disclosure is matched to the asset rather than to the campaign.",
+    source: "packages/db/src/schema/signal.ts:64-67; ADR-0108",
+    asOf: ASOF,
+    markets: []
+  },
+
   /* -------------------------------------------------------------- shock */
   //
   // The failures, kept. A model that knows an aggregator earns a commission will still
