@@ -33,6 +33,7 @@ export * from "./north-forecast.js";
 export * from "./north-scenario.js";
 export * from "./password.js";
 export * from "./signal-compliance.js";
+export * from "./signal-coverage-table.js";
 export * from "./suppression.js";
 export * from "./census.js";
 export * from "./signal-holdout.js";

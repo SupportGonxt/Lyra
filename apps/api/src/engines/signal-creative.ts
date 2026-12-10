@@ -32,7 +32,14 @@ import { brandKitFor } from "./signal-brand-kit.js";
 // copy prompt, just generateCreativeImage below. `kind` has no CHECK constraint
 // (schema/signal.ts's comment lists ad|lp|email|social|video_script for the
 // text pathway), so adding this needs no migration.
-export type CreativeKind = "ad" | "lp" | "email" | "social" | "video_script" | "image";
+export type CreativeKind =
+  | "ad"
+  | "lp"
+  | "email"
+  | "social"
+  | "paid_social"
+  | "video_script"
+  | "image";
 export type CreativeLocale = "en" | "ar";
 
 export interface CreativeBrief {
@@ -62,9 +69,44 @@ export { checkCompliance, type ComplianceFinding, type ComplianceResult };
  *  the same generator writes for a lender or a retailer without an edit. The
  *  prohibitions do not — they are compliance copy (docs/12) and hold whatever
  *  is being sold. */
-function systemPrompt(nouns: PromptNouns): string {
+/**
+ * What each kind is FOR. `kind` was previously stored and never used, so every channel got
+ * the same instruction and the organic `social` kind wrote like a friend's post — which the
+ * simulated panel rejected on authenticity in every run. A sponsored placement that pretends
+ * to be a personal recommendation is the defect, so `paid_social` is told it is an ad.
+ */
+function kindGuidance(kind: CreativeKind): string {
+  switch (kind) {
+    case "ad":
+      return "This is a paid display ad: a headline and one supporting line, direct and specific.";
+    case "lp":
+      return "This is a landing page: a headline, a subhead, and one sentence of body copy.";
+    case "email":
+      return "This is an email: a subject line, then one short paragraph.";
+    case "social":
+      return (
+        "This is an ORGANIC social post written by the brand in its own voice. It may not " +
+        "pretend to be a customer's personal recommendation, and it may not imply the writer " +
+        "is unaffiliated with the brand."
+      );
+    case "paid_social":
+      return (
+        "This is a SPONSORED social advert. Write it as clearly an advert — a direct offer " +
+        "and a call to action. Do not imitate a customer testimonial, an organic post, or a " +
+        "personal recommendation; a reader must not mistake it for one."
+      );
+    case "video_script":
+      return "This is a short video script: a hook line, then two or three spoken beats.";
+    case "image":
+      // Handled by generateCreativeImage; never reaches this prompt.
+      return "This kind carries no copy.";
+  }
+}
+
+function systemPrompt(nouns: PromptNouns, kind: CreativeKind): string {
   return (
-    `You write short marketing creative copy for a ${nouns.domain} brand. One variant per line, no ` +
+    `You write short marketing creative copy for a ${nouns.domain} brand. ${kindGuidance(kind)} ` +
+    "One variant per line, no " +
     "numbering, no surrounding quotes. Never claim a guarantee of cover or acceptance, and never " +
     "claim to be the cheapest or best against the whole market without a named source. Write " +
     "natively in the requested language — never a translation of a draft in another language."
@@ -76,6 +118,7 @@ export function buildPrompt(opts: {
   locale: CreativeLocale;
   count: number;
   nouns: PromptNouns;
+  kind: CreativeKind;
   context?: string[];
 }): {
   system: string;
@@ -86,7 +129,7 @@ export function buildPrompt(opts: {
   // angle, and a model reading top-down should have that before the subject.
   const context = opts.context?.length ? `${opts.context.join("\n")}\n\n` : "";
   return {
-    system: systemPrompt(opts.nouns),
+    system: systemPrompt(opts.nouns, opts.kind),
     user: `${context}Brief: ${opts.brief}\n\nWrite ${opts.count} distinct variants in ${language}, one per line.`
   };
 }
@@ -209,6 +252,7 @@ async function generateLocale(
       locale,
       count: n,
       nouns: promptNouns(ctx.policy.domainPack),
+      kind: brief.kind,
       ...(brief.context?.length ? { context: brief.context } : {})
     });
     const res = await gateway.complete(ctx, {
