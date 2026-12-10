@@ -1,6 +1,6 @@
 import { and, desc, eq, gte, inArray, isNull, lt } from "drizzle-orm";
 import { id as newId, schema } from "@lyra/db";
-import { AUTOPILOT_LEVELS, audit, emit, gate, AppError, type Ctx } from "@lyra/core";
+import { AUTOPILOT_LEVELS, audit, cacRange, emit, gate, AppError, type CacRange, type Ctx } from "@lyra/core";
 import { pushBudgetMove, type AdPlatforms } from "./signal-ad-platforms.js";
 
 // docs/modules/signal.md §2.3 "autopilot" — CAC/LTV-driven budget reallocation
@@ -113,6 +113,21 @@ export interface ReallocationProposal {
   readonly toChannel: string;
   readonly amountMinor: number;
   readonly cac: readonly ChannelCac[];
+  /** The exact Poisson cost interval of the channel losing spend. */
+  readonly fromRange: CacRange | null;
+  /** The exact Poisson cost interval of the channel gaining it. */
+  readonly toRange: CacRange | null;
+  /**
+   * Whether the two ranges actually separate — that is, whether "cheapest" is a finding
+   * rather than a draw.
+   *
+   * `cacMinor` is `spend / conversions`, a point estimate over a count, and a count is a
+   * draw. Ten binds this month could as easily have been seven. When the two intervals
+   * overlap, the ordering is not established and the proposal is a heuristic rather than a
+   * measurement; it still moves (a wide point gap is a reasonable thing to act on) but it must
+   * not be described as a measured difference, and the audit trail now says which it was.
+   */
+  readonly orderingEstablished: boolean;
 }
 
 /** Propose shifting spend from the priciest priced channel to the cheapest, if the gap clears MIN_GAP_BPS. */
@@ -126,7 +141,28 @@ export function proposeReallocation(cac: readonly ChannelCac[]): ReallocationPro
   if (gapBps < MIN_GAP_BPS) return null;
   const amountMinor = Math.round(priciest.spendMinor * REALLOCATE_FRACTION);
   if (amountMinor <= 0) return null;
-  return { fromChannel: priciest.channel, toChannel: cheapest.channel, amountMinor, cac: priced };
+
+  // The move is proposed on point estimates; this says whether the point estimates separate.
+  const fromRange = cacRange({ spendMinor: priciest.spendMinor, conversions: priciest.conversions });
+  const toRange = cacRange({ spendMinor: cheapest.spendMinor, conversions: cheapest.conversions });
+  // Both sides need a finite ceiling: a null `high` means some credit model could give that
+  // channel no binds at all, and then no upper bound on its cost exists to compare against.
+  const orderingEstablished =
+    fromRange !== null &&
+    toRange !== null &&
+    fromRange.high !== null &&
+    toRange.high !== null &&
+    fromRange.low > toRange.high;
+
+  return {
+    fromChannel: priciest.channel,
+    toChannel: cheapest.channel,
+    amountMinor,
+    cac: priced,
+    fromRange,
+    toRange,
+    orderingEstablished
+  };
 }
 
 interface BudgetJson {
@@ -148,7 +184,7 @@ interface EligibleCampaign {
 }
 
 type ProposalOutcome =
-  | { decision: "act" | "act_with_approval"; fromChannel: string; toChannel: string; amountMinor: number; currency: string; cac: readonly ChannelCac[]; ltvMinor: number; boundMinor: number }
+  | { decision: "act" | "act_with_approval"; fromChannel: string; toChannel: string; amountMinor: number; currency: string; cac: readonly ChannelCac[]; ltvMinor: number; boundMinor: number; orderingEstablished: boolean }
   | { decision: "anomaly_rejected"; anomaly: AnomalyResult }
   | { decision: "no_action" };
 
@@ -216,7 +252,8 @@ async function proposeForCampaign(ctx: Ctx, campaign: EligibleCampaign): Promise
     currency,
     cac: proposal.cac,
     ltvMinor,
-    boundMinor
+    boundMinor,
+    orderingEstablished: proposal.orderingEstablished
   };
 }
 
@@ -296,16 +333,30 @@ async function commitMove(
     ts: ctx.now
   });
 
+  // The trail records whether the CAC gap that justified this move was measured or a draw.
+  // A reviewer six months later needs to know which, and nothing else in the row says it.
   await audit(ctx, {
     action: "signal.budget_move.created",
     subjectRef: `budget-moves:${moveId}`,
-    after: { fromRef, toRef, amountMinor: proposal.amountMinor, approvedBy }
+    after: {
+      fromRef,
+      toRef,
+      amountMinor: proposal.amountMinor,
+      approvedBy,
+      orderingEstablished: proposal.orderingEstablished
+    }
   });
   await emit(ctx, {
     module: "signal",
     type: "signal.budget.moved",
     subject: `budget-moves:${moveId}`,
-    data: { fromRef, toRef, amountMinor: proposal.amountMinor, approvedBy }
+    data: {
+      fromRef,
+      toRef,
+      amountMinor: proposal.amountMinor,
+      approvedBy,
+      orderingEstablished: proposal.orderingEstablished
+    }
   });
 
   // docs/30 SIGNAL 5: the gate above passed it, so a connected ad account
