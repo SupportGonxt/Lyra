@@ -1807,3 +1807,119 @@ describe("J-CO1 a regulator asks", () => {
   });
 });
 
+
+/* ------------------------------------------------------------------ J-C6 */
+//
+// The lending lifecycle. The client sells four lending lines beside seven insurance
+// ones, and the temptation is to model all eleven the same way: quote, bind, policy.
+// A loan is never bound. It is decided and disbursed, its artefact is a facility, and
+// it places no risk on the broker. This journey pins that difference, because a
+// platform that offers "bind" on a credit card has invented a process the client does
+// not run and cannot legally run.
+describe("J-C6 a lending line is decided, not bound", () => {
+  it("every lending line is on the lending lifecycle, never the policy one", async () => {
+    const { lifecycleFor, PRODUCT_LINES } = await import("@lyra/core");
+    const lending = Object.entries(PRODUCT_LINES)
+      .filter(([, def]) => def.lifecycle === "lending_application")
+      .map(([line]) => line);
+    expect(lending.length).toBe(4);
+    for (const line of lending) {
+      const lc = lifecycleFor(line);
+      expect(lc?.artefact).toBe("facility");
+      expect(lc?.placesRisk).toBe(false);
+      expect(lc?.stages).not.toContain("bind");
+    }
+  });
+
+  it("the seven insurance lines do bind, so the split is real rather than cosmetic", async () => {
+    const { lifecycleFor, PRODUCT_LINES } = await import("@lyra/core");
+    const insurance = Object.entries(PRODUCT_LINES)
+      .filter(([, def]) => def.lifecycle === "insurance_policy")
+      .map(([line]) => line);
+    expect(insurance.length).toBe(7);
+    for (const line of insurance) {
+      expect(lifecycleFor(line)?.stages).toContain("bind");
+      expect(lifecycleFor(line)?.placesRisk).toBe(true);
+    }
+  });
+
+  it("no lending line has a regulator on file, so no licence line can be rendered", async () => {
+    const { regulatorsForProductLine, licenceLine, PRODUCT_LINES } = await import("@lyra/core");
+    const lending = Object.entries(PRODUCT_LINES)
+      .filter(([, def]) => def.lifecycle === "lending_application")
+      .map(([line]) => line);
+    for (const line of lending) {
+      // Advertising a credit card is a regulated activity with no licence behind it
+      // here, which is why these four lines cannot be advertised at all.
+      expect(regulatorsForProductLine(line)).toEqual([]);
+    }
+    // And even given a regulator, the line refuses while no legal entity is on file.
+    const { REGULATORS } = await import("@lyra/core");
+    const anyRegulator = REGULATORS[0]!;
+    const line = licenceLine(anyRegulator);
+    // The contract is text:null with a reason, not an `ok` flag.
+    expect(line.text).toBeNull();
+    expect(line.reason).toContain("not on file");
+  });
+
+  it("an insurance line with the same missing entity refuses identically", async () => {
+    const { REGULATORS, licenceLine, regulatorsForProductLine } = await import("@lyra/core");
+    // The refusal is about the missing legal person, not about the product line:
+    // the same regulator that will not render for a loan will not render for motor
+    // either until entityName is supplied.
+    expect(regulatorsForProductLine("car_insurance").length).toBeGreaterThan(0);
+    const line = licenceLine(REGULATORS[0]!);
+    expect(line.text).toBeNull();
+    // The refusal names what is absent, so it can be fixed rather than guessed at.
+    expect(line.missing).toContain("entityName");
+  });
+});
+
+/* ------------------------------------------------------------------ J-C7 */
+//
+// Arabic. CLAUDE.md rule 7 says ar/en from day one, natively rather than translated,
+// and the journey file had a single `locale: "ar"` in it — inside a message-template
+// test, nowhere near a customer path. These pin the Arabic surfaces a buyer touches.
+describe("J-C7 the acquisition path in Arabic", () => {
+  it("renders the licence line in Arabic, not a transliteration", async () => {
+    const { REGULATORS, licenceLine } = await import("@lyra/core");
+    const regulator = REGULATORS[0]! as never;
+    const withEntity = { ...(regulator as object), entityName: "شركة الاختبار", registerRef: "20" } as never;
+    const en = licenceLine(withEntity, "en");
+    const ar = licenceLine(withEntity, "ar");
+    // Whatever the record supports, it supports in both languages or in neither: the
+    // Arabic path may not silently fall back to the English line.
+    expect(ar.text === null).toBe(en.text === null);
+    if (ar.text !== null) {
+      expect(ar.text).not.toMatch(/regulated by/);
+    }
+  });
+
+  it("carries the coverage table in Arabic with native headings", async () => {
+    const { coverageTable } = await import("@lyra/core");
+    const r = coverageTable({
+      productLine: "car_insurance",
+      locale: "ar",
+      rows: [
+        { label: "الأضرار الذاتية", included: true, source: "الوثيقة بند 4.1" },
+        { label: "القيادة خارج الدولة", included: false, source: "الحد الإقليمي بند 9.2" }
+      ]
+    });
+    expect(r.ok).toBe(true);
+    expect(r.rendered!.text).toContain("ما تشمله الوثيقة");
+    expect(r.rendered!.text).toContain("ما لا تشمله الوثيقة");
+    // No Latin heading leaked into the Arabic render.
+    expect(r.rendered!.text).not.toContain("What is covered");
+  });
+
+  it("refuses an Arabic coverage row with no source, exactly as it does in English", async () => {
+    const { coverageTable } = await import("@lyra/core");
+    const r = coverageTable({
+      productLine: "car_insurance",
+      locale: "ar",
+      rows: [{ label: "سيارة بديلة", included: true, source: "" }]
+    });
+    expect(r.ok).toBe(false);
+    expect(r.unsourced).toEqual(["سيارة بديلة"]);
+  });
+});
