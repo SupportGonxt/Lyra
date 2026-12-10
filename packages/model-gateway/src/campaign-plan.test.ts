@@ -585,3 +585,54 @@ describe("clampToDerived", () => {
     expect(clampToDerived(2, 5)).toBe(5);
   });
 });
+
+/* -------------------------------------------------- a prior needs evidence */
+//
+// One unmeasured factor contributing a neutral 50 is smoothing: the other two say something.
+// Three unmeasured factors contributing 50 each is not a prior — it is the arithmetic
+// 0.45*50 + 0.30*50 + 0.25*50 = 50, and presenting it as derived from evidence is the failure
+// this layer exists to prevent.
+
+describe("deriveBaseProbability — anchoring", () => {
+  it("is anchored when at least one axis was measured", () => {
+    const d = deriveBaseProbability(ev({ momentum: 70, competitionScore: null, coverage: null }));
+    expect(d.measured).toBe(1);
+    expect(d.anchored).toBe(true);
+    expect(d.unmeasuredAxes).toEqual(["competitionScore", "coverage"]);
+  });
+
+  it("is anchored when everything was measured", () => {
+    const d = deriveBaseProbability(ev({ momentum: 70, competitionScore: 30, coverage: 40 }));
+    expect(d.measured).toBe(3);
+    expect(d.anchored).toBe(true);
+    expect(d.unmeasuredAxes).toEqual([]);
+  });
+
+  it("is NOT anchored when nothing was measured, and says so in its basis", () => {
+    const d = deriveBaseProbability(ev({ momentum: null, competitionScore: null, coverage: null }));
+    expect(d.measured).toBe(0);
+    expect(d.anchored).toBe(false);
+    // The basis must not let 50 read as a finding.
+    expect(d.basis.join(" ")).toContain("no evidence axis measured");
+    expect(d.basis.join(" ")).toContain("not a posterior");
+  });
+});
+
+describe("clampToDerived — against an unanchored base", () => {
+  it("does not cap an estimate against a base that came from no evidence", () => {
+    // The base of 50 here is three neutral defaults. Capping 80 at 65 would assert that 65
+    // is evidence-supported when nothing was measured.
+    expect(clampToDerived(80, 50, { anchored: false })).toBe(80);
+  });
+
+  it("still refuses to claim impossibility", () => {
+    expect(clampToDerived(2, 50, { anchored: false })).toBe(5);
+    expect(clampToDerived(100, 50, { anchored: false })).toBe(85);
+  });
+
+  it("caps exactly as before when the base is anchored", () => {
+    expect(clampToDerived(80, 40, { anchored: true })).toBe(55);
+    // Default is anchored, so existing callers are unchanged.
+    expect(clampToDerived(80, 40)).toBe(55);
+  });
+});

@@ -84,7 +84,12 @@ export async function planCampaign(
     const derived = deriveBaseProbability(ev);
     const clamped: CampaignPlan = {
       ...plan,
-      options: plan.options.map((o) => ({ ...o, probability: clampToDerived(o.probability, derived.probability) }))
+      options: plan.options.map((o) => ({
+        ...o,
+        probability: clampToDerived(o.probability, derived.probability, { anchored: derived.anchored })
+      })),
+      // Carried so a reader of the plan can tell a derived estimate from an unaided one.
+      probabilityAnchored: derived.anchored
     };
 
     // **And the "why" is checked, which is what this file's docstring always promised.**

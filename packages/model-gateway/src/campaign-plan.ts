@@ -83,13 +83,30 @@ export interface DerivedBase {
   probability: number;
   /** Every input, its value and its direction. Doubles as groundedness evidence. */
   basis: string[];
+  /** How many of the three evidence axes were actually measured (0-3). */
+  measured: number;
+  /** The axes that were not measured, by name. */
+  unmeasuredAxes: string[];
+  /**
+   * False when **no** axis was measured, which means there is no prior at all.
+   *
+   * A single unmeasured factor contributing a neutral 50 is a reasonable smoothing: the
+   * other two still say something. Three unmeasured factors contributing 50 each is not a
+   * prior, it is the number 50 — `0.45*50 + 0.30*50 + 0.25*50` — and presenting it as
+   * derived from evidence is the exact failure this layer exists to prevent. When nothing is
+   * measured the base is a default, `clampToDerived` refuses to cap against it, and the plan
+   * must say the estimate is the model's own.
+   */
+  anchored: boolean;
 }
 
 export function deriveBaseProbability(ev: CampaignPlanEvidence): DerivedBase {
   const basis: string[] = [];
+  const unmeasuredAxes: string[] = [];
   const or = (v: number | null, name: string): number => {
     if (v === null || v === undefined) {
       basis.push(`${name}: unmeasured, contributes a neutral 50`);
+      unmeasuredAxes.push(name);
       return 50;
     }
     basis.push(`${name}: ${v}`);
@@ -113,7 +130,13 @@ export function deriveBaseProbability(ev: CampaignPlanEvidence): DerivedBase {
   // saying more than three unmeasured factors can support.
   const probability = Math.max(5, Math.min(85, Math.round(raw)));
   basis.push(`weighted 0.45 demand + 0.30 freedom + 0.25 white space = ${Math.round(raw)}, clamped to ${probability}`);
-  return { probability, basis };
+
+  const measured = 3 - unmeasuredAxes.length;
+  if (measured === 0) {
+    // Said plainly, because the number above is arithmetic on three defaults and nothing else.
+    basis.push("no evidence axis measured: this is the neutral default, not a posterior, and it anchors nothing");
+  }
+  return { probability, basis, measured, unmeasuredAxes, anchored: measured > 0 };
 }
 
 /**
@@ -132,7 +155,12 @@ export function deriveBaseProbability(ev: CampaignPlanEvidence): DerivedBase {
  * model scored 27 was raised to 35 because the base was 50. That is the clamp inventing
  * confidence, which is the opposite of the job.
  */
-export function clampToDerived(estimate: number, base: number): number {
+export function clampToDerived(estimate: number, base: number, opts: { anchored?: boolean } = {}): number {
+  // An unanchored base is the neutral 50 arrived at from no measured axis. Capping at 65
+  // against it would assert that 65 is evidence-supported when nothing was measured — the
+  // clamp would be manufacturing a ceiling out of a default. The estimate stands, floored at
+  // 5 so nothing claims impossibility; the plan is responsible for saying it is unanchored.
+  if (opts.anchored === false) return Math.round(Math.max(5, Math.min(85, estimate)));
   const ceiling = Math.min(85, base + PROBABILITY_BAND);
   return Math.round(Math.max(5, Math.min(ceiling, estimate)));
 }
@@ -164,6 +192,15 @@ export interface CampaignPlan {
   recommended: string;
   /** Share of the model's options that survived validation, 0-100. */
   confidence: number;
+  /**
+   * Whether the probabilities are anchored to measured evidence.
+   *
+   * False means no evidence axis was measured, so there is no prior: the probabilities are the
+   * model's own estimates and were not clamped against a derivation that does not exist. A
+   * reader must not mistake one for the other, which is why this is on the plan and not only
+   * in the derivation.
+   */
+  probabilityAnchored?: boolean;
 }
 
 /** The audience half of the evidence — what `suggestTargeting` proposed, so the
