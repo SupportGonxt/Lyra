@@ -166,6 +166,15 @@ export interface RegulatorDef {
    * that there was nothing to verify. A register **described in words** without a
    * pointer made trust *worse* (53 -> 37), so this must be something a reader can act
    * on, not a claim that a register exists.
+   *
+   * **It must point into the REGULATOR's register, never the brand's own site.** Run 9
+   * put a complete entity-and-register block in front of three Arabic-first respondents
+   * and all three independently rejected `yallacompare.com/licence`: a licence page
+   * hosted by the licensee is the claim repeated, not the claim checked. Arabic trust
+   * rose 23 -> 49 on the block and every respondent said the same ceiling applied —
+   * *"if that last field had sent me to the regulator instead of their own website, B
+   * would be 70 or above."* A self-hosted pointer is worse than no pointer, because it
+   * looks like verification while removing the reader's ability to verify.
    */
   registerRef: { en: string; ar: string } | null;
   /** Obligations this licence carries. Descriptive, never an invented rule. */
