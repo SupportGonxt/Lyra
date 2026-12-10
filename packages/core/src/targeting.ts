@@ -315,3 +315,167 @@ export function affluenceBandOf(axis: string, value: string, pack?: string): Aff
 function sortByCount(counts: AttributeCount[]): AttributeCount[] {
   return counts.sort((a, b) => b.count - a.count || a.axis.localeCompare(b.axis) || a.value.localeCompare(b.value));
 }
+
+/* ------------------------------------------------------------------ exact reach */
+
+/**
+ * A targeting selection: values within an axis are alternatives (OR), axes intersect (AND).
+ *
+ * This is the shape a rule tree resolves to, and it is what a human actually funds. The
+ * marginals in `countAttributes` cannot answer for it — see `exactReach`.
+ */
+export interface Selection {
+  readonly axis: string;
+  readonly values: readonly string[];
+}
+
+/** One customer's targetable tags as `axis:value` keys, protected and unknown axes dropped. */
+function matchable(tags: readonly string[], pack?: string): Set<string> {
+  const set = new Set<string>();
+  for (const tag of tags) {
+    const attr = parseAttributeTag(tag);
+    if (!attr || !isTargetable(attr.axis, pack)) continue;
+    set.add(`${attr.axis}:${attr.value}`);
+  }
+  return set;
+}
+
+/** Whether one customer matches the selection. Axes AND; values within an axis OR. */
+export function matchesSelection(tags: readonly string[], selection: readonly Selection[], pack?: string): boolean {
+  if (selection.length === 0) return false;
+  const owned = matchable(tags, pack);
+  return selection.every((sel) => sel.values.some((v) => owned.has(`${normalise(sel.axis)}:${v}`)));
+}
+
+export interface AxisContribution {
+  readonly axis: string;
+  /** How many matched customers would be lost by dropping this axis entirely. */
+  readonly loseIfRemoved: number;
+  /**
+   * True when dropping this axis changes nothing — it narrows the audience not at all,
+   * because another axis already implies it. It buys no precision and only makes the
+   * audience look more considered, so a human choosing a spend should know.
+   */
+  readonly inert: boolean;
+}
+
+export interface ReachResult {
+  /** The measured count of customers matching the whole selection. */
+  readonly exact: number;
+  /**
+   * **True when the intersection is below the k-anonymity floor.**
+   *
+   * This is the composition property the marginals cannot express: an audience can be built
+   * from four attributes each clearing the floor on its own — "women, 30s, Dubai, high income"
+   * — and describe eleven people. Suppressing only the marginals suppresses nothing that
+   * matters, because the *combination* is what identifies.
+   */
+  readonly suppressed: boolean;
+  readonly floor: number;
+  readonly bookSize: number;
+  /** Share of the book, 0-1. Null when suppressed: a suppressed cell is not a zero. */
+  readonly shareOfBook: number | null;
+  /** The ceiling `estimateReach` gives, carried so the two can be compared. */
+  readonly ceiling: number;
+  readonly attribution: readonly AxisContribution[];
+}
+
+/**
+ * The **measured** reach of a selection, over the book, with suppression on the intersection.
+ *
+ * `estimateReach` returns the smallest marginal, which is an upper bound: axes intersect by an
+ * unknown amount, so the true reach is at most that and often far less. This runs the selection
+ * over the actual tag sets, so the number a human is asked to fund is the number of people who
+ * would be matched.
+ *
+ * Every figure here is measured or withheld. Nothing is estimated to fill a gap.
+ */
+export function exactReach(
+  tagSets: readonly (readonly string[])[],
+  selection: readonly Selection[],
+  opts: { floor?: number; pack?: string } = {}
+): ReachResult {
+  const floor = opts.floor ?? DEFAULT_K_FLOOR;
+  const bookSize = tagSets.length;
+  const ceiling = estimateReach(
+    selection.flatMap((s) => s.values.map((value) => ({ axis: s.axis, value }))),
+    countAttributes(tagSets, opts.pack)
+  );
+
+  const hits = tagSets.filter((tags) => matchesSelection(tags, selection, opts.pack));
+
+  // Drop-one analysis. Each axis is removed in turn and the selection re-run, so the
+  // contribution is measured rather than inferred from marginals.
+  const attribution: AxisContribution[] = selection.map((sel, i) => {
+    const without = selection.filter((_, j) => j !== i);
+    const reduced = without.length === 0 ? hits.length : tagSets.filter((t) => matchesSelection(t, without, opts.pack)).length;
+    const loseIfRemoved = reduced - hits.length;
+    return { axis: normalise(sel.axis), loseIfRemoved, inert: loseIfRemoved === 0 };
+  });
+
+  const exact = hits.length;
+  const suppressed = exact < floor;
+  return {
+    exact,
+    suppressed,
+    floor,
+    bookSize,
+    shareOfBook: suppressed || bookSize === 0 ? null : exact / bookSize,
+    ceiling,
+    attribution
+  };
+}
+
+export interface OverlapResult {
+  readonly both: number;
+  readonly onlyA: number;
+  readonly onlyB: number;
+  /** Intersection over union, 0-1. Null when both selections match nobody. */
+  readonly jaccard: number | null;
+  /** Share of A's people that B also reaches. Null when A is empty or supressed. */
+  readonly aCoveredByB: number | null;
+  readonly aSuppressed: boolean;
+  readonly bSuppressed: boolean;
+  readonly aExact: number;
+  readonly bExact: number;
+}
+
+/**
+ * How much two candidate audiences share, so a human does not fund the same people twice.
+ *
+ * Two audiences can each be large and 90% the same people. Buying both pays twice for one
+ * reach, and a plan that reports the sum overstates it — the sum is only true when the sets
+ * are disjoint, and nothing in a count says they are.
+ */
+export function audienceOverlap(
+  tagSets: readonly (readonly string[])[],
+  a: readonly Selection[],
+  b: readonly Selection[],
+  opts: { floor?: number; pack?: string } = {}
+): OverlapResult {
+  const floor = opts.floor ?? DEFAULT_K_FLOOR;
+  let both = 0;
+  let aExact = 0;
+  let bExact = 0;
+  for (const tags of tagSets) {
+    const inA = matchesSelection(tags, a, opts.pack);
+    const inB = matchesSelection(tags, b, opts.pack);
+    if (inA) aExact++;
+    if (inB) bExact++;
+    if (inA && inB) both++;
+  }
+  const onlyA = aExact - both;
+  const onlyB = bExact - both;
+  const union = both + onlyA + onlyB;
+  return {
+    both,
+    onlyA,
+    onlyB,
+    jaccard: union === 0 ? null : both / union,
+    aCoveredByB: aExact < floor || aExact === 0 ? null : both / aExact,
+    aSuppressed: aExact < floor,
+    bSuppressed: bExact < floor,
+    aExact,
+    bExact
+  };
+}

@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   PROTECTED_AXES,
   affluenceBandOf,
+  audienceOverlap,
+  exactReach,
   countAttributes,
   defineTargetingPack,
   estimateReach,
@@ -289,5 +291,131 @@ describe("defineTargetingPack", () => {
 
   it("keeps the declared axis order, which is the order a UI offers them in", () => {
     expect(defineTargetingPack(["region", "language"], null).axes).toEqual(["region", "language"]);
+  });
+});
+
+/* ------------------------------------------------- exact reach and overlap */
+//
+// The marginals were the whole story until now: `estimateReach` returns the smallest
+// marginal, which is an upper bound because axes intersect by an unknown amount. Two things
+// follow that only a measured reach can express — the composition attack on k-anonymity, and
+// an axis that looks like targeting but narrows nothing.
+
+describe("exactReach", () => {
+  // 34 customers. region and ageband each clear a floor of 20; their intersection does not.
+  const book = [
+    ...Array.from({ length: 12 }, () => ["region:dubai", "ageband:30s"]),
+    ...Array.from({ length: 10 }, () => ["region:dubai", "ageband:40s"]),
+    ...Array.from({ length: 9 }, () => ["region:sharjah", "ageband:30s"]),
+    ...Array.from({ length: 3 }, () => ["region:sharjah", "ageband:50s"])
+  ];
+
+  it("measures the intersection instead of returning the smallest marginal", () => {
+    const r = exactReach(book, [
+      { axis: "region", values: ["dubai"] },
+      { axis: "ageband", values: ["30s"] }
+    ], { floor: 20 });
+    // ceiling (estimateReach) is min(22 dubai, 21 30s) = 21. The truth is 12.
+    expect(r.ceiling).toBe(21);
+    expect(r.exact).toBe(12);
+    // The gap is the reason the ceiling may not be reported as reach.
+    expect(r.exact).toBeLessThan(r.ceiling);
+  });
+
+  it("suppresses the intersection even though every marginal clears the floor", () => {
+    const r = exactReach(book, [
+      { axis: "region", values: ["dubai"] },
+      { axis: "ageband", values: ["30s"] }
+    ], { floor: 20 });
+    // Composition: both marginals are above 20, the combination is 12 people. Suppressing
+    // only the marginals suppresses nothing that identifies.
+    expect(r.suppressed).toBe(true);
+    // A suppressed cell is not a zero.
+    expect(r.shareOfBook).toBeNull();
+  });
+
+  it("reports a measured reach and its share when the intersection clears the floor", () => {
+    const r = exactReach(book, [{ axis: "region", values: ["dubai"] }], { floor: 20 });
+    expect(r.exact).toBe(22);
+    expect(r.suppressed).toBe(false);
+    expect(r.shareOfBook).toBeCloseTo(22 / 34, 5);
+  });
+
+  it("treats values within an axis as alternatives, not as a conjunction", () => {
+    const r = exactReach(book, [{ axis: "region", values: ["dubai", "sharjah"] }], { floor: 20 });
+    // The whole book: 12 + 10 + 9 + 3.
+    expect(r.exact).toBe(34);
+  });
+
+  it("flags an axis that narrows nothing as inert", () => {
+    // Everyone in dubai is tagged gulf-english here, so the language axis adds no precision.
+    const tagged = book.map((tags) => [...tags, "language:en"]);
+    const r = exactReach(tagged, [
+      { axis: "region", values: ["dubai"] },
+      { axis: "language", values: ["en"] }
+    ], { floor: 5 });
+    const language = r.attribution.find((a) => a.axis === "language")!;
+    expect(language.loseIfRemoved).toBe(0);
+    expect(language.inert).toBe(true);
+    // region is doing the work.
+    expect(r.attribution.find((a) => a.axis === "region")!.inert).toBe(false);
+  });
+
+  it("never counts a protected axis toward reach", () => {
+    const withProtected = book.map((tags) => [...tags, "nationality:emirati"]);
+    const r = exactReach(withProtected, [{ axis: "nationality", values: ["emirati"] }], { floor: 5 });
+    // Not selectable, so a selection on it matches nobody rather than matching everybody.
+    expect(r.exact).toBe(0);
+  });
+
+  it("matches nobody on an empty selection rather than everybody", () => {
+    expect(exactReach(book, [], { floor: 5 }).exact).toBe(0);
+  });
+});
+
+describe("audienceOverlap", () => {
+  const book = [
+    ...Array.from({ length: 10 }, () => ["region:dubai", "ageband:30s"]),
+    ...Array.from({ length: 10 }, () => ["region:dubai", "ageband:40s"]),
+    ...Array.from({ length: 20 }, () => ["region:sharjah", "ageband:40s"])
+  ];
+
+  it("reports how much of A is already reached by B", () => {
+    const o = audienceOverlap(
+      book,
+      [{ axis: "region", values: ["dubai"] }],
+      [{ axis: "ageband", values: ["40s"] }],
+      { floor: 5 }
+    );
+    expect(o.aExact).toBe(20);
+    expect(o.bExact).toBe(30);
+    expect(o.both).toBe(10);
+    expect(o.onlyA).toBe(10);
+    expect(o.aCoveredByB).toBeCloseTo(0.5, 5);
+    expect(o.jaccard).toBeCloseTo(10 / 40, 5);
+  });
+
+  it("shows two large audiences can be almost entirely the same people", () => {
+    const o = audienceOverlap(
+      book,
+      [{ axis: "region", values: ["dubai"] }],
+      [{ axis: "ageband", values: ["40s"] }],
+      { floor: 5 }
+    );
+    // Summing the counts says 50; the union is 40. A plan that adds them overstates reach.
+    expect(o.aExact + o.bExact).toBe(50);
+    expect(o.both + o.onlyA + o.onlyB).toBe(40);
+  });
+
+  it("withholds the covered-share when A is below the floor", () => {
+    const o = audienceOverlap(
+      book,
+      [{ axis: "region", values: ["nowhere"] }],
+      [{ axis: "ageband", values: ["40s"] }],
+      { floor: 5 }
+    );
+    expect(o.aExact).toBe(0);
+    expect(o.aCoveredByB).toBeNull();
+    expect(o.jaccard).toBeCloseTo(0, 5);
   });
 });

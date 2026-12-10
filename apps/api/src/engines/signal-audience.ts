@@ -4,12 +4,17 @@ import {
   actorRef,
   audit,
   conflict,
+  audienceOverlap,
   countAttributes,
   DEFAULT_K_FLOOR,
   emit,
+  exactReach,
   targetablePool,
   type AttributeCount,
-  type Ctx
+  type Ctx,
+  type OverlapResult,
+  type ReachResult,
+  type Selection
 } from "@lyra/core";
 import {
   audienceEvidenceLines,
@@ -211,4 +216,68 @@ function tagsOf(raw: string | null): string[] {
   } catch {
     return [];
   }
+}
+
+/* ---------------------------------------------------- measured reach and overlap */
+//
+// `attributeCounts` answers "how many customers carry this tag". What a human funds is a
+// selection — several axes intersected — and the marginals cannot answer for it, because axes
+// intersect by an unknown amount. These two functions read the book and measure instead:
+// they are the difference between targeting that is counted and targeting that is prioritised.
+
+/**
+ * The book's targetable tag sets, soft-deleted people excluded.
+ *
+ * Erased customers are excluded for the same reason `attributeCounts` excludes them: counting
+ * a deleted row inflates the reach a human funds a campaign against, and can carry a thin cell
+ * over the floor on deleted rows alone.
+ */
+async function bookTagSets(ctx: Ctx): Promise<string[][]> {
+  const rows = await ctx.db
+    .select({ tagsJson: schema.customers.tagsJson })
+    .from(schema.customers)
+    .where(and(eq(schema.customers.tenantId, ctx.tenantId), isNull(schema.customers.deletedAt)));
+  return rows.map((r) => tagsOf(r.tagsJson));
+}
+
+/**
+ * The **measured** reach of a selection, with k-anonymity applied to the intersection.
+ *
+ * Two figures a human needs and the marginal counts cannot give:
+ *
+ *  - `exact` is how many customers the selection matches, not the smallest marginal. The
+ *    gap between the two is the whole reason `estimateReach` is documented as a ceiling.
+ *  - `suppressed` is true when the intersection is below the floor even though every
+ *    marginal clears it. Four attributes that each describe thousands can intersect on
+ *    eleven people, and the combination is what identifies them.
+ *
+ * `attribution` carries the drop-one analysis, so an axis that narrows nothing is visible
+ * before it is funded.
+ */
+export async function audienceReach(
+  ctx: Ctx,
+  selection: readonly Selection[],
+  opts: { floor?: number } = {}
+): Promise<ReachResult> {
+  const floor = opts.floor ?? DEFAULT_K_FLOOR;
+  const tagSets = await bookTagSets(ctx);
+  return exactReach(tagSets, selection, { floor, pack: ctx.policy.domainPack });
+}
+
+/**
+ * How much two candidate selections share, so nobody funds the same people twice.
+ *
+ * Two audiences can each be large and mostly the same people; summing their counts overstates
+ * reach, and only the union is true. `aCoveredByB` is the number a planner actually needs:
+ * adding B to a plan that already buys A reaches that share of A's people again.
+ */
+export async function audienceOverlapFor(
+  ctx: Ctx,
+  a: readonly Selection[],
+  b: readonly Selection[],
+  opts: { floor?: number } = {}
+): Promise<OverlapResult> {
+  const floor = opts.floor ?? DEFAULT_K_FLOOR;
+  const tagSets = await bookTagSets(ctx);
+  return audienceOverlap(tagSets, a, b, { floor, pack: ctx.policy.domainPack });
 }
