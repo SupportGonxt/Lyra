@@ -1862,6 +1862,26 @@ describe("J-C6 a lending line is decided, not bound", () => {
     expect(line.reason).toContain("not on file");
   });
 
+  it("a lending product is sellable in the book but reaches no bank, and invents no price", async () => {
+    // Seeded now (it was absent entirely), so the line is walkable. What it must NOT do is
+    // return a price: no banking panel is integrated, and a fabricated loan quote is the
+    // most expensive wrong number this platform could print.
+    const loanProductId = products["personal_loans"];
+    expect(loanProductId, "personal_loans should be seeded").toBeTruthy();
+    const res = await call("axis.agent", "POST", "/v1/dist/quote-requests/shop", {
+      productId: loanProductId,
+      channelId: seeded.channels.web,
+      customerId,
+      consentId,
+      inputs: { amountMinor: 5_000_000, termMonths: 36 },
+      currency: "AED"
+    });
+    // Observed behaviour, pinned: a clean 409 that names the cause. Not a 500, and not a
+    // 201 carrying an empty or estimated quote.
+    expect(res.status).toBe(409);
+    expect(res.body.detail).toContain("no active offerings on the panel for this product");
+  });
+
   it("an insurance line with the same missing entity refuses identically", async () => {
     const { REGULATORS, licenceLine, regulatorsForProductLine } = await import("@lyra/core");
     // The refusal is about the missing legal person, not about the product line:

@@ -914,7 +914,15 @@ export async function seed(db: CoreDb, opts: SeedOptions = {}): Promise<SeedResu
     health: id("pr", now + 1),
     travel: id("pr", now + 2),
     home: id("pr", now + 3),
-    life: id("pr", now + 4)
+    life: id("pr", now + 4),
+    // The four banking lines. PRODUCT_LINES has carried them since the operating model
+    // was written, but the seed created only insurance products, so a lending journey had
+    // nothing to walk. They are `active` because a bank sells them today — not because
+    // this platform can transact them (it cannot: no regulator, no licence, see licenceLine).
+    personalLoans: id("pr", now + 5),
+    creditCards: id("pr", now + 6),
+    homeLoans: id("pr", now + 7),
+    carLoans: id("pr", now + 8)
   };
   await db.insert(schema.products).values([
     {
@@ -980,6 +988,42 @@ export async function seed(db: CoreDb, opts: SeedOptions = {}): Promise<SeedResu
           expiresAt: now + 335 * DAY
         }
       }),
+      status: "active",
+      createdAt: now,
+      updatedAt: now
+    },
+    {
+      id: products.personalLoans,
+      tenantId,
+      line: "personal_loans",
+      nameJson: JSON.stringify({ en: "Personal loan", ar: "قرض شخصي" }),
+      status: "active",
+      createdAt: now,
+      updatedAt: now
+    },
+    {
+      id: products.creditCards,
+      tenantId,
+      line: "credit_cards",
+      nameJson: JSON.stringify({ en: "Credit card", ar: "بطاقة ائتمانية" }),
+      status: "active",
+      createdAt: now,
+      updatedAt: now
+    },
+    {
+      id: products.homeLoans,
+      tenantId,
+      line: "home_loans",
+      nameJson: JSON.stringify({ en: "Home loan", ar: "قرض عقاري" }),
+      status: "active",
+      createdAt: now,
+      updatedAt: now
+    },
+    {
+      id: products.carLoans,
+      tenantId,
+      line: "car_loans",
+      nameJson: JSON.stringify({ en: "Car loan", ar: "قرض سيارة" }),
       status: "active",
       createdAt: now,
       updatedAt: now
