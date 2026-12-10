@@ -233,6 +233,15 @@ export interface AcquisitionCostRange {
   binds: number;
   /** Null when nothing was acquired: there is no acquisition to price. */
   range: CacRange | null;
+  /**
+   * Bind touches carrying no currency, excluded when the window names one.
+   *
+   * A bind whose currency is unknown cannot be divided into a currency-scoped spend figure
+   * without asserting it was in that currency. It is excluded — which overstates cost rather
+   * than understating it — and counted here so the exclusion is visible instead of silently
+   * narrowing the denominator.
+   */
+  bindsWithUnknownCurrency: number;
 }
 
 /**
@@ -283,11 +292,17 @@ export async function acquisitionCostRange(
       )
       .then((rows) => rows[0]?.v ?? 0),
     ctx.db
-      .select({ channel: touches.channel, prior: priorChannels })
+      .select({ channel: touches.channel, currency: touches.currency, prior: priorChannels })
       .from(touches)
       .where(and(eq(touches.tenantId, ctx.tenantId), eq(touches.touchType, "bind"), gte(touches.ts, window.since), lt(touches.ts, window.until)))
   ]);
-  const binds = rows.map((row) => {
+  // Currency scoping applies to BOTH sides of the ratio. Filtering spend alone divides a
+  // single currency's spend by every currency's binds, which understates acquisition cost by
+  // exactly the foreign share — and this is the figure NORTH republishes as `cost_per_acquisition`.
+  const unknownCurrency = currency === null ? 0 : rows.filter((row) => row.currency === null).length;
+  const scoped = currency === null ? rows : rows.filter((row) => row.currency === currency);
+
+  const binds = scoped.map((row) => {
     const seen = row.prior ? row.prior.split("\u001f") : [];
     return { channel: row.channel, mixed: seen.some((c) => c !== row.channel), touched: channel !== null && seen.includes(channel) };
   });
@@ -302,6 +317,7 @@ export async function acquisitionCostRange(
     currency,
     spendMinor: spent,
     binds: credited.length,
-    range: cacRange({ spendMinor: spent, conversions: credited.length, creditLow, creditHigh })
+    range: cacRange({ spendMinor: spent, conversions: credited.length, creditLow, creditHigh }),
+    bindsWithUnknownCurrency: unknownCurrency
   };
 }

@@ -187,6 +187,37 @@ describe("acquisitionCostRange", () => {
     await onBindIssued(ctx, issuedEvent(customerId, `pol_${customerId}`));
   }
 
+  it("scopes BOTH sides of the ratio to the currency asked for", async () => {
+    // Spend is split across two currencies and so are the binds. Filtering spend alone would
+    // divide AED spend by every currency's binds and report an acquisition cost that is too
+    // low by exactly the foreign share.
+    await spend("meta", 60_000, "AED");
+    await spend("meta", 40_000, "USD");
+    await recordTouch(ctx, { touchType: "bind", channel: "meta", customerId: "cus_aed", valueMinor: 1_000, currency: "AED" });
+    await recordTouch(ctx, { touchType: "bind", channel: "meta", customerId: "cus_usd", valueMinor: 1_000, currency: "USD" });
+
+    const aed = await acquisitionCostRange(ctx, { since: 0, until: ctx.now + 1, currency: "AED" });
+    expect(aed.spendMinor).toBe(60_000);
+    // One bind, not two.
+    expect(aed.binds).toBe(1);
+    expect(aed.bindsWithUnknownCurrency).toBe(0);
+
+    const usd = await acquisitionCostRange(ctx, { since: 0, until: ctx.now + 1, currency: "USD" });
+    expect(usd.spendMinor).toBe(40_000);
+    expect(usd.binds).toBe(1);
+  });
+
+  it("excludes a bind of unknown currency rather than assuming it matched", async () => {
+    await spend("meta", 60_000, "AED");
+    await recordTouch(ctx, { touchType: "bind", channel: "meta", customerId: "cus_aed", valueMinor: 1_000, currency: "AED" });
+    await recordTouch(ctx, { touchType: "bind", channel: "meta", customerId: "cus_nocur", valueMinor: 1_000 });
+
+    const out = await acquisitionCostRange(ctx, { since: 0, until: ctx.now + 1, currency: "AED" });
+    // Counting it would understate cost; excluding it silently would hide the narrowing.
+    expect(out.binds).toBe(1);
+    expect(out.bindsWithUnknownCurrency).toBe(1);
+  });
+
   it("prices the whole of SIGNAL with the exact Poisson interval and no credit envelope", async () => {
     await spend("meta", 60_000);
     await spend("google", 40_000);
