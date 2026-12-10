@@ -922,7 +922,11 @@ export async function seed(db: CoreDb, opts: SeedOptions = {}): Promise<SeedResu
     personalLoans: id("pr", now + 5),
     creditCards: id("pr", now + 6),
     homeLoans: id("pr", now + 7),
-    carLoans: id("pr", now + 8)
+    carLoans: id("pr", now + 8),
+    // The last two of the client's eleven. Pet and group medical were in PRODUCT_LINES and
+    // absent from the book, so "all eleven lines" was nine.
+    pet: id("pr", now + 9),
+    groupHealth: id("pr", now + 10)
   };
   await db.insert(schema.products).values([
     {
@@ -1024,6 +1028,24 @@ export async function seed(db: CoreDb, opts: SeedOptions = {}): Promise<SeedResu
       tenantId,
       line: "car_loans",
       nameJson: JSON.stringify({ en: "Car loan", ar: "قرض سيارة" }),
+      status: "active",
+      createdAt: now,
+      updatedAt: now
+    },
+    {
+      id: products.pet,
+      tenantId,
+      line: "pet",
+      nameJson: JSON.stringify({ en: "Pet insurance", ar: "تأمين الحيوانات الأليفة" }),
+      status: "active",
+      createdAt: now,
+      updatedAt: now
+    },
+    {
+      id: products.groupHealth,
+      tenantId,
+      line: "group_health",
+      nameJson: JSON.stringify({ en: "Group medical", ar: "تأمين طبي جماعي" }),
       status: "active",
       createdAt: now,
       updatedAt: now

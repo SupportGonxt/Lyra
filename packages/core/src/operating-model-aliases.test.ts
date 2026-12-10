@@ -62,3 +62,17 @@ describe("product line name resolution", () => {
     }
   });
 });
+
+describe("every one of the client's eleven lines is represented in the book", () => {
+  it("resolves a regulator or a legitimate empty answer for all eleven", async () => {
+    const { PRODUCT_LINES } = await import("./operating-model.js");
+    const lines = Object.keys(PRODUCT_LINES);
+    expect(lines.length).toBe(11);
+    for (const line of lines) {
+      // Each either has a regulator or is one of the four banking lines with none.
+      const regulators = regulatorsForProductLine(line);
+      const lending = lifecycleFor(line)?.key === "lending_application";
+      expect(regulators.length > 0 || lending, line).toBe(true);
+    }
+  });
+});

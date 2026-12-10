@@ -1943,3 +1943,34 @@ describe("J-C7 the acquisition path in Arabic", () => {
     expect(r.unsourced).toEqual(["سيارة بديلة"]);
   });
 });
+
+/* ------------------------------------------------------------------ J-C8 */
+//
+// "All eleven product lines" is a countable claim, and it was nine: the seeded
+// catalogue had no pet_insurance and no group_health_insurance, and before that no
+// lending line at all. A coverage claim that nothing counts drifts, the same way
+// "seven of eleven usable today" once drifted to "twelve and five" in two documents.
+describe("J-C8 the book covers every line the client sells", () => {
+  it("has a product for all eleven PRODUCT_LINES keys", async () => {
+    const { PRODUCT_LINES, canonicalProductLine } = await import("@lyra/core");
+    const rows = await database.select({ line: schema.products.line }).from(schema.products);
+    const present = new Set(rows.map((r) => canonicalProductLine(r.line) ?? r.line));
+    const missing = Object.keys(PRODUCT_LINES).filter((line) => !present.has(line));
+    expect(missing, `lines with no product in the book: ${missing.join(", ")}`).toEqual([]);
+    expect(Object.keys(PRODUCT_LINES).length).toBe(11);
+  });
+
+  it("routes each line to the regulator that actually covers it, or to none", async () => {
+    const { regulatorsForProductLine, lifecycleFor, PRODUCT_LINES } = await import("@lyra/core");
+    for (const line of Object.keys(PRODUCT_LINES)) {
+      const regulators = regulatorsForProductLine(line);
+      const lending = lifecycleFor(line)?.key === "lending_application";
+      if (lending) {
+        // Four banking lines: no regulator on file, so no licence can be rendered.
+        expect(regulators, line).toEqual([]);
+      } else {
+        expect(regulators.length, line).toBeGreaterThan(0);
+      }
+    }
+  });
+});
