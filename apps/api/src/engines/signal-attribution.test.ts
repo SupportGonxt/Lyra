@@ -294,3 +294,55 @@ describe("acquisitionCostRange", () => {
     });
   });
 });
+
+/* --------------------------------------------------- touches are not people */
+//
+// The funnel counted touches and called them reach. A person who saw four campaigns is four
+// impressions and one human, and every decision downstream — conversion rate, cost per lead,
+// how big the audience was — is about humans.
+
+describe("funnelByCampaign — people against touches", () => {
+  it("counts one person seen three times as three touches and one person", async () => {
+    await recordTouch(ctx, { touchType: "impression", channel: "meta", campaignId: "cmp_1", customerId: "cus_1" });
+    await recordTouch(ctx, { touchType: "impression", channel: "meta", campaignId: "cmp_1", customerId: "cus_1" });
+    await recordTouch(ctx, { touchType: "impression", channel: "meta", campaignId: "cmp_1", customerId: "cus_1" });
+
+    const [row] = await funnelByCampaign(ctx, ctx.now - 1_000, ctx.now + 1_000);
+    expect(row!.impressions).toBe(3);
+    expect(row!.people.impressions).toBe(1);
+  });
+
+  it("reports touches with no identity instead of counting each as a person", async () => {
+    await recordTouch(ctx, { touchType: "impression", channel: "meta", campaignId: "cmp_1" });
+    await recordTouch(ctx, { touchType: "impression", channel: "meta", campaignId: "cmp_1" });
+
+    const [row] = await funnelByCampaign(ctx, ctx.now - 1_000, ctx.now + 1_000);
+    expect(row!.impressions).toBe(2);
+    // No customer id and no anon id: not evidence of anybody.
+    expect(row!.people.impressions).toBe(0);
+    expect(row!.unidentifiable).toBe(2);
+  });
+
+  it("de-duplicates an anonymous visitor the same way it de-duplicates a customer", async () => {
+    await recordTouch(ctx, { touchType: "visit", channel: "meta", campaignId: "cmp_1", anonId: "anon_1" });
+    await recordTouch(ctx, { touchType: "visit", channel: "meta", campaignId: "cmp_1", anonId: "anon_1" });
+    await recordTouch(ctx, { touchType: "visit", channel: "meta", campaignId: "cmp_1", anonId: "anon_2" });
+
+    const [row] = await funnelByCampaign(ctx, ctx.now - 1_000, ctx.now + 1_000);
+    expect(row!.visits).toBe(3);
+    expect(row!.people.visits).toBe(2);
+  });
+
+  it("does not make per-campaign people add up, because the same person appears in both", async () => {
+    await recordTouch(ctx, { touchType: "lead", channel: "meta", campaignId: "cmp_1", customerId: "cus_1" });
+    await recordTouch(ctx, { touchType: "lead", channel: "meta", campaignId: "cmp_2", customerId: "cus_1" });
+
+    const rows = await funnelByCampaign(ctx, ctx.now - 1_000, ctx.now + 1_000);
+    expect(rows).toHaveLength(2);
+    // Each campaign genuinely reached one person...
+    expect(rows.map((r) => r.people.leads)).toEqual([1, 1]);
+    // ...but adding them says two people were reached, and only one was. The figure is
+    // per-campaign by construction and may never be summed across campaigns.
+    expect(rows.reduce((n, r) => n + r.people.leads, 0)).toBe(2);
+  });
+});

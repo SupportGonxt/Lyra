@@ -136,47 +136,88 @@ export async function funnelByCampaign(
     leads: number;
     binds: number;
     valueMinor: number;
+    /**
+     * Distinct **people** at each stage, not touches.
+     *
+     * The flat counts above are touches, and a person is not a touch: one person who saw four
+     * campaigns is four impressions and one human. Every marketing decision — how many leads,
+     * what conversion rate, how big the audience — is about people, so a funnel that offers
+     * only touch counts invites a rate computed over a denominator that counts the same person
+     * repeatedly. Both numbers are reported because both are true; the difference between them
+     * is the fact.
+     */
+    people: { impressions: number; clicks: number; visits: number; leads: number; binds: number };
+    /**
+     * Touches carrying neither a customer id nor an anonymous id.
+     *
+     * These cannot be deduplicated, cannot be joined to a person, and are therefore excluded
+     * from `people` rather than counted once each — a touch with no identity is not evidence
+     * of a distinct person. Reported so the gap is visible instead of silently absorbed.
+     */
+    unidentifiable: number;
   }>
 > {
+  const ev = schema.signalAttributionEvents;
   const rows = await ctx.db
     .select({
-      campaignId: schema.signalAttributionEvents.campaignId,
-      channel: schema.signalAttributionEvents.channel,
-      touchType: schema.signalAttributionEvents.touchType,
+      campaignId: ev.campaignId,
+      channel: ev.channel,
+      touchType: ev.touchType,
       n: sql<number>`count(*)`,
-      value: sql<number>`coalesce(sum(${schema.signalAttributionEvents.valueMinor}), 0)`
+      value: sql<number>`coalesce(sum(${ev.valueMinor}), 0)`,
+      // One identity per touch, customer first: an anonymous id is a browser, a customer id
+      // is a person, and a person is the stronger claim about who was reached.
+      identities: sql<number>`count(distinct coalesce(${ev.customerId}, ${ev.anonId}))`,
+      unidentified: sql<number>`sum(case when ${ev.customerId} is null and ${ev.anonId} is null then 1 else 0 end)`
     })
-    .from(schema.signalAttributionEvents)
-    .where(
-      and(
-        eq(schema.signalAttributionEvents.tenantId, ctx.tenantId),
-        gte(schema.signalAttributionEvents.ts, since),
-        sql`${schema.signalAttributionEvents.ts} < ${until}`
-      )
-    )
-    .groupBy(
-      schema.signalAttributionEvents.campaignId,
-      schema.signalAttributionEvents.channel,
-      schema.signalAttributionEvents.touchType
-    );
+    .from(ev)
+    .where(and(eq(ev.tenantId, ctx.tenantId), gte(ev.ts, since), sql`${ev.ts} < ${until}`))
+    .groupBy(ev.campaignId, ev.channel, ev.touchType);
 
-  const byKey = new Map<
-    string,
-    { campaignId: string | null; channel: string; impressions: number; clicks: number; visits: number; leads: number; binds: number; valueMinor: number }
-  >();
+  type Stage = "impressions" | "clicks" | "visits" | "leads" | "binds";
+  const STAGE_OF: Record<string, Stage> = {
+    impression: "impressions",
+    click: "clicks",
+    visit: "visits",
+    lead: "leads",
+    bind: "binds"
+  };
+
+  const byKey = new Map<string, {
+    campaignId: string | null;
+    channel: string;
+    impressions: number;
+    clicks: number;
+    visits: number;
+    leads: number;
+    binds: number;
+    valueMinor: number;
+    people: Record<Stage, number>;
+    unidentifiable: number;
+  }>();
+
   for (const row of rows) {
     const key = `${row.campaignId ?? "organic"}:${row.channel}`;
-    const agg =
-      byKey.get(key) ??
-      { campaignId: row.campaignId, channel: row.channel, impressions: 0, clicks: 0, visits: 0, leads: 0, binds: 0, valueMinor: 0 };
-    if (row.touchType === "impression") agg.impressions += row.n;
-    else if (row.touchType === "click") agg.clicks += row.n;
-    else if (row.touchType === "visit") agg.visits += row.n;
-    else if (row.touchType === "lead") agg.leads += row.n;
-    else if (row.touchType === "bind") {
-      agg.binds += row.n;
-      agg.valueMinor += row.value;
-    }
+    const agg = byKey.get(key) ?? {
+      campaignId: row.campaignId,
+      channel: row.channel,
+      impressions: 0,
+      clicks: 0,
+      visits: 0,
+      leads: 0,
+      binds: 0,
+      valueMinor: 0,
+      people: { impressions: 0, clicks: 0, visits: 0, leads: 0, binds: 0 },
+      unidentifiable: 0
+    };
+    const stage = STAGE_OF[row.touchType];
+    agg.unidentifiable += Number(row.unidentified ?? 0);
+    if (!stage) continue;
+    // An unknown touch type is counted in no stage — the funnel has four stages and a row
+    // that is not one of them must not be folded into the nearest one.
+    agg[stage] += Number(row.n);
+    agg.people[stage] += Number(row.identities ?? 0);
+    if (row.touchType === "bind") agg.valueMinor += Number(row.value ?? 0);
     byKey.set(key, agg);
   }
   return [...byKey.values()];
