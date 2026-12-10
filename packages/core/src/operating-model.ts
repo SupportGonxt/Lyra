@@ -216,6 +216,42 @@ export const REGULATORS: readonly RegulatorDef[] = [
 export const regulatorFor = (key: string): RegulatorDef | null => REGULATORS.find((r) => r.key === key) ?? null;
 
 /**
+ * The catalogue's own short names, mapped to `PRODUCT_LINES` keys.
+ *
+ * **Two vocabularies grew apart and never met.** `PRODUCT_LINES` is keyed the way the
+ * client's navigation reads (`car_insurance`, `travel_insurance`), while `products.line`
+ * in the seeded catalogue stores the short operational form (`motor`, `travel`, `health`).
+ * Nothing joined them, so `regulatorsForProductLine("motor")` returned `[]` — and `[]` is
+ * indistinguishable from "no regulator on file", the answer the four lending lines get
+ * legitimately.
+ *
+ * The consequence was silent and total: **every seeded product resolved to no regulator at
+ * all**, so the licence gate refused for the one product the client actually sells, and the
+ * refusal looked correct. A gate wired to the wrong vocabulary is worse than no gate, because
+ * it reports compliance.
+ *
+ * Resolution only. Nothing stores an alias — a product's `line` stays as the catalogue wrote
+ * it, and this table is the single place the join is declared.
+ */
+export const PRODUCT_LINE_ALIASES: Readonly<Record<string, ProductLineKey>> = {
+  motor: "car_insurance",
+  car: "car_insurance",
+  health: "health_insurance",
+  group_health: "group_health_insurance",
+  life: "life_insurance",
+  home: "home_insurance",
+  travel: "travel_insurance",
+  pet: "pet_insurance"
+};
+
+/** Resolve a line name — canonical key or catalogue alias — to a canonical key. */
+export function canonicalProductLine(line: ProductLineKey | string): ProductLineKey | null {
+  const canonical = (PRODUCT_LINES as Record<string, unknown>)[line];
+  if (canonical) return line as ProductLineKey;
+  return (PRODUCT_LINE_ALIASES as Record<string, ProductLineKey | undefined>)[line] ?? null;
+}
+
+/**
  * Which licence a product line needs — the join that makes "regulated in nine
  * countries" answerable rather than a footnote. Health needs the DHA; everything
  * insurance-shaped needs the broking licence.
@@ -235,9 +271,10 @@ export function regulatorsForProductLine(line: ProductLineKey | string): readonl
   // covers a line the platform does not know**, which is the same refusal the four
   // lending lines get for having no regulator on file. It is what `seedAuthorisations`
   // already relies on — a regulator with no number seeds nothing.
-  const scope = (PRODUCT_LINES as Record<string, { requiresRegulatorScope?: RegulatorDef["scope"] | null } | undefined>)[
-    line
-  ]?.requiresRegulatorScope;
+  const canonical = canonicalProductLine(line);
+  const scope = (
+    PRODUCT_LINES as Record<string, { requiresRegulatorScope?: RegulatorDef["scope"] | null } | undefined>
+  )[canonical ?? line]?.requiresRegulatorScope;
   return scope ? REGULATORS.filter((r) => r.scope === scope) : [];
 }
 
@@ -386,7 +423,11 @@ export type ProductLineKey = keyof typeof PRODUCT_LINES;
  * unrecognised line would invent a process. A caller that gets null must decide.
  */
 export const lifecycleFor = (line: ProductLineKey | string): LifecycleDef | null => {
-  const known = (PRODUCT_LINES as Record<string, { lifecycle?: string } | undefined>)[line];
+  // Same alias resolution as `regulatorsForProductLine`: the two functions take the same
+  // input class, so a fix in one that the other does not share would split the vocabulary
+  // again the moment a caller passes a catalogue name.
+  const canonical = canonicalProductLine(line);
+  const known = (PRODUCT_LINES as Record<string, { lifecycle?: string } | undefined>)[canonical ?? line];
   const lifecycle = known?.lifecycle;
   return lifecycle
     ? ((LIFECYCLES as Record<string, LifecycleDef | undefined>)[lifecycle] ?? null)

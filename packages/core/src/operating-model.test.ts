@@ -269,12 +269,29 @@ describe("licenceLine", () => {
 // generation. A lookup keyed by a string must answer for strings it has never seen.
 describe("regulatorsForProductLine with a value it does not know", () => {
   it("returns nothing rather than throwing", () => {
-    // "motor" is the noun, not the key — an easy and realistic mistake.
-    expect(() => regulatorsForProductLine("motor")).not.toThrow();
-    expect(regulatorsForProductLine("motor")).toEqual([]);
+    // These tests used to assert `regulatorsForProductLine("motor") === []`, on the
+    // premise that "motor" was a realistic MISTAKE — the noun rather than the key.
+    //
+    // The premise was false, and it was the defect. The seeded catalogue stores
+    // `line: "motor"` (as do offers, orders and policies), so "motor" is not a caller's
+    // slip, it is the platform's own vocabulary. Asserting it returned [] locked in a
+    // gate that answered "no regulator on file" for every product the client sells,
+    // which is indistinguishable from the legitimate refusal the four lending lines get.
+    //
+    // The test now separates the two claims it was conflating: an unrecognised value must
+    // not throw and must yield nothing, and the catalogue's own names must resolve.
+    expect(() => regulatorsForProductLine("moto")).not.toThrow();
+    expect(regulatorsForProductLine("moto")).toEqual([]);
     expect(regulatorsForProductLine("")).toEqual([]);
     expect(regulatorsForProductLine("__proto__")).toEqual([]);
+    // Whitespace is not trimmed into a match: a near miss stays a miss.
     expect(regulatorsForProductLine("car_insurance ")).toEqual([]);
+  });
+
+  it("resolves the catalogue's own vocabulary, because the catalogue uses it", () => {
+    // Motor is the line the seed, offers, orders and policies all write.
+    expect(regulatorsForProductLine("motor").map((r) => r.key)).toEqual(["ae_central_bank"]);
+    expect(regulatorsForProductLine("health").map((r) => r.key)).toEqual(["dha"]);
   });
 
   it("still resolves the lines it does know", () => {
@@ -288,11 +305,16 @@ describe("regulatorsForProductLine with a value it does not know", () => {
 describe("lifecycleFor with a value it does not know", () => {
   it("returns null rather than throwing", () => {
     // Same input class as regulatorsForProductLine: a database string, not a key.
-    expect(() => lifecycleFor("motor")).not.toThrow();
-    expect(lifecycleFor("motor")).toBeNull();
+    expect(() => lifecycleFor("moto")).not.toThrow();
+    expect(lifecycleFor("moto")).toBeNull();
     expect(lifecycleFor("")).toBeNull();
     expect(lifecycleFor("__proto__")).toBeNull();
     expect(lifecycleFor("constructor")).toBeNull();
+  });
+
+  it("gives the catalogue's name the same lifecycle as its canonical key", () => {
+    expect(lifecycleFor("motor")?.key).toBe("insurance_policy");
+    expect(lifecycleFor("motor")?.key).toBe(lifecycleFor("car_insurance")?.key);
   });
 
   it("still resolves the lines it does know", () => {
