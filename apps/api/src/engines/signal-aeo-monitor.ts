@@ -244,8 +244,14 @@ export interface AeoWeek {
   week: string;
   sampled: number;
   cited: number;
-  /** Cited ÷ sampled, 0..1. Null when nothing was sampled that week: an
-   *  unsampled week is not a week of zero citations. */
+  /**
+   * Cited ÷ sampled, 0..1. Null when nothing was sampled that week — an unsampled week is not
+   * a week of zero citations — **and null when too little was sampled for a share to mean
+   * anything**, which `sampled` distinguishes from the unsampled case.
+   *
+   * A week with one query cited is 1/1, and a chart plotting it draws a doubling in citation
+   * share out of sampling luck. The threshold is `AEO_MIN_SAMPLE`.
+   */
   share: number | null;
 }
 
@@ -258,11 +264,22 @@ export function weekStart(at: number): string {
 }
 
 /**
+ * The fewest samples a week's citation share may be computed from.
+ *
+ * Below this the share is a coin toss dressed as a percentage. Same reasoning as the
+ * k-anonymity floor and the experiment readout's validity guard: a rate over a handful of
+ * draws is not a rate, and the trend is what J-M3 measures.
+ */
+const AEO_MIN_SAMPLE = 20;
+
+/**
  * Citation share per week, oldest first — the eight-week trend J-M3 measures.
  *
  * A week with no sample reports `share: null` rather than 0, because "nobody
  * asked" and "we were not cited" are different facts and a chart that merges
- * them invents a collapse.
+ * them invents a collapse. A week with a handful of samples also reports null:
+ * `sampled` still carries the count, so a reader can tell "not asked" from
+ * "asked too few times to say".
  */
 export async function aeoWeeks(ctx: Ctx, weeks = 8): Promise<AeoWeek[]> {
   const since = ctx.now - weeks * 7 * 86_400_000;
@@ -284,7 +301,7 @@ export async function aeoWeeks(ctx: Ctx, weeks = 8): Promise<AeoWeek[]> {
     week,
     sampled: b.sampled,
     cited: b.cited,
-    share: b.sampled > 0 ? b.cited / b.sampled : null
+    share: b.sampled >= AEO_MIN_SAMPLE ? b.cited / b.sampled : null
   }));
 }
 

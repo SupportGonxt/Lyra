@@ -1,6 +1,6 @@
-import { and, eq, gte, isNotNull } from "drizzle-orm";
+import { and, desc, eq, gte, isNotNull } from "drizzle-orm";
 import { schema } from "@lyra/db";
-import { audit, conflict, gate, kAnonymityFloor, notFound, scoped, type Ctx } from "@lyra/core";
+import { audit, conflict, gate, kAnonymityFloor, notFound, proportionRange, scoped, type Ctx } from "@lyra/core";
 import { deliverDataProduct, subscribeToDataProduct } from "./billing.js";
 import { storeExport } from "../routes/analytics.js";
 
@@ -246,6 +246,11 @@ export async function buildDeliverable(ctx: Ctx, product: Product): Promise<Deli
         consentOnly ? isNotNull(schema.distQuoteRequests.consentId) : undefined
       )
     )
+    // A total order before the cut. Without it the engine returns whatever the storage layer
+    // finds first, so the same definition over the same window could publish different cells on
+    // two runs — and a buyer comparing two builds would see movement that never happened. The
+    // most recent rows are taken, which is a sample a reader can describe.
+    .orderBy(desc(schema.distQuoteRequests.createdAt), desc(schema.distQuoteRequests.id))
     .limit(DELIVERABLE_MAX_ROWS + 1);
   const truncated = rows.length > DELIVERABLE_MAX_ROWS;
 
@@ -273,7 +278,16 @@ export async function buildDeliverable(ctx: Ctx, product: Product): Promise<Deli
     const cell: Cell = { ...g.key };
     for (const m of def.measures) {
       if (m === "requests") cell.requests = g.count;
-      else if (m === "bindRateBps") cell.bindRateBps = Math.round((g.converted / g.count) * 10_000);
+      else if (m === "bindRateBps") {
+        // The rate, with the evidence it stands on. A cell clears the floor at 20, and 1 of 20
+        // is 500bps with a 95% interval reaching far past 2,000 — so the interval is published
+        // beside the point and the method is named. A buyer who needs a number to settle on can
+        // use the lower bound; a buyer who needs a point has one, and knows what it is worth.
+        const range = proportionRange(g.converted, g.count);
+        cell.bindRateBps = Math.round((g.converted / g.count) * 10_000);
+        cell.bindRateLowBps = range ? Math.round(range.low * 10_000) : null;
+        cell.bindRateHighBps = range ? Math.round(range.high * 10_000) : null;
+      }
       else cell.medianQuotedPremiumMinor = median(g.premiums);
     }
     return cell;

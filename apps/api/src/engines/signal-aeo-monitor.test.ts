@@ -250,10 +250,34 @@ describe("aeoWeeks", () => {
 
     const weeks = await aeoWeeks(ctx, 8);
     expect(weeks).toHaveLength(8);
-    expect(weeks[7]).toMatchObject({ sampled: 1, cited: 1, share: 1 });
-    expect(weeks[6]).toMatchObject({ sampled: 1, cited: 0, share: 0 });
-    expect(weeks[5]).toMatchObject({ sampled: 1, cited: 1, share: 1 });
+    // One sampled query is one draw. A share over it would plot as a doubling or a collapse,
+    // so the count is reported and the share is withheld.
+    expect(weeks[7]).toMatchObject({ sampled: 1, cited: 1, share: null });
+    expect(weeks[5]).toMatchObject({ sampled: 1, cited: 1, share: null });
     // Nobody asked that week — not a collapse to zero.
     expect(weeks[4]).toMatchObject({ sampled: 0, cited: 0, share: null });
+  });
+
+  it("reports a share once the week has enough samples for one", async () => {
+    await assistant();
+    await page("aep_1", "query");
+    // 20 samples in the current week, 6 of them cited.
+    await ctx.db.insert(schema.signalAeoCitations).values(
+      Array.from({ length: 20 }, (_, i) => ({
+        id: `aec_full_${i}`,
+        tenantId: TENANT,
+        pageId: "aep_1",
+        query: "query",
+        locale: "en",
+        assistant: "ChatGPT",
+        cited: i < 6,
+        citedDomainsJson: "[]",
+        sampledAt: NOW
+      }))
+    );
+
+    const weeks = await aeoWeeks(ctx, 8);
+    expect(weeks[7]).toMatchObject({ sampled: 20, cited: 6 });
+    expect(weeks[7]!.share).toBeCloseTo(0.3, 5);
   });
 });

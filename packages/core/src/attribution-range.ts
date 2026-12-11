@@ -152,3 +152,99 @@ export function cacRange(input: CacRangeInput): CacRange | null {
     countInterval
   };
 }
+
+/**
+ * A proportion reported as a range: `successes` out of `trials` at a stated level.
+ *
+ * Same reasoning as `cacRange`, applied to a rate instead of a cost. A published bind rate of
+ * 1 in 20 is 500 basis points, and the truthful statement is that the rate is somewhere around
+ * 500 — not that it *is* 500. Quoting the point alone invites a buyer to treat twenty
+ * observations as a measurement.
+ *
+ * **Wilson score**, not Clopper-Pearson. The exact interval is the better default and it is
+ * what `poissonInterval` does for cost, but its bounds are incomplete-beta quantiles and every
+ * bound here would be a 50,000-term summation inside a bisection — the deliverable builds
+ * hundreds of cells. Wilson is closed-form, stays inside [0, 1] without clipping, and is
+ * well-behaved at the small counts these cells actually have. It is named as the approximation
+ * it is in `method`, so nobody reads it as exact.
+ */
+export type ProportionMethod = "wilson_score";
+
+export interface ProportionRange {
+  /** Observed rate, 0..1. */
+  point: number;
+  low: number;
+  high: number;
+  successes: number;
+  trials: number;
+  method: ProportionMethod;
+  methodKey: string;
+  confidence: number;
+}
+
+export function proportionRange(
+  successes: number,
+  trials: number,
+  confidence: number = ATTRIBUTION_CONFIDENCE
+): ProportionRange | null {
+  mustCount(successes, "successes");
+  mustCount(trials, "trials");
+  mustConfidence(confidence);
+  if (successes > trials) throw new RangeError(`successes (${successes}) cannot exceed trials (${trials})`);
+  if (trials === 0) return null;
+
+  const point = successes / trials;
+  // Two-sided z for the level: the normal quantile at 1 - (1-confidence)/2.
+  const z = normalQuantile(1 - (1 - confidence) / 2);
+  const z2 = z * z;
+  const denom = 1 + z2 / trials;
+  const centre = point + z2 / (2 * trials);
+  const spread = z * Math.sqrt((point * (1 - point)) / trials + z2 / (4 * trials * trials));
+  const clamp = (x: number) => Math.min(1, Math.max(0, x));
+  // Wilson's bounds sit exactly on 0 and 1 at the extremes, but the algebra leaves ~1e-17
+  // there. Reported as a rate that is noise, and a caller dividing by the lower bound would
+  // get an infinite cost, so the edge cases are set exactly.
+  const low = successes === 0 ? 0 : clamp((centre - spread) / denom);
+  const high = successes === trials ? 1 : clamp((centre + spread) / denom);
+  return {
+    point,
+    low,
+    high,
+    successes,
+    trials,
+    method: "wilson_score",
+    methodKey: "attribution.method.wilson_score",
+    confidence
+  };
+}
+
+/**
+ * The standard normal quantile, by bisection on the error function.
+ *
+ * Bisection rather than a closed-form approximation because the accuracy is then a property
+ * of the definition rather than of a fitted polynomial, and this is not on a hot path.
+ */
+export function normalQuantile(p: number): number {
+  if (!(p > 0 && p < 1)) throw new RangeError(`p must lie strictly between 0 and 1, got ${p}`);
+  if (p === 0.5) return 0;
+  const cdf = (x: number) => 0.5 * (1 + erf(x / Math.SQRT2));
+  let lo = -40;
+  let hi = 40;
+  for (let i = 0; i < 200 && hi - lo > 1e-12; i++) {
+    const mid = (lo + hi) / 2;
+    if (cdf(mid) < p) lo = mid;
+    else hi = mid;
+  }
+  return (lo + hi) / 2;
+}
+
+/** Abramowitz & Stegun 7.1.26, accurate to ~1.5e-7 — ample for a z multiplier. */
+function erf(x: number): number {
+  const sign = x < 0 ? -1 : 1;
+  const ax = Math.abs(x);
+  const t = 1 / (1 + 0.3275911 * ax);
+  const y =
+    1 -
+    ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-ax * ax);
+  return sign * y;
+}
