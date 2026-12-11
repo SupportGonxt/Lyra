@@ -625,6 +625,9 @@ export async function seed(db: CoreDb, opts: SeedOptions = {}): Promise<SeedResu
     throw new Error("refusing to seed production with the built-in demo password — pass an explicit password");
   }
   const now = opts.now ?? T0;
+  // The wall clock, for the one field whose meaning is "relative to today" rather than "relative
+  // to the pinned seed epoch". See the Shariah certificate below.
+  const shariahNow = opts.now ?? Date.now();
   const existing = await db
     .select({ id: schema.tenants.id })
     .from(schema.tenants)
@@ -986,10 +989,17 @@ export async function seed(db: CoreDb, opts: SeedOptions = {}): Promise<SeedResu
           state: "certified",
           boardRef: "board:gonxt-shariah-supervisory",
           fatwaRef: "FTW-2026-014",
-          certifiedAt: now - 30 * DAY,
           // Rulings are reviewed; a demo whose certificate never expires cannot
           // show the screen that says one has.
-          expiresAt: now + 335 * DAY
+          //
+          // Measured from **today**, not from T0. Every other timestamp here is pinned to T0 so
+          // the ids reproduce, but a certificate's whole meaning is a date relative to now: pinned
+          // to T0 this one expired on 2026-12-07, and the demo's only takaful product silently
+          // stopped being sellable as takaful — `shariahCertified` returned false, `SURPLUS-DIST`'s
+          // precondition refused it, and nothing announced the change. A caller that passes an
+          // explicit `now` still gets a deterministic certificate.
+          certifiedAt: shariahNow - 30 * DAY,
+          expiresAt: shariahNow + 335 * DAY
         }
       }),
       status: "active",
