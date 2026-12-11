@@ -160,7 +160,15 @@ const ADMIN = { href: "/signal/admin", labelKey: "signal.next.openAdmin", permis
 export function suggestNext(input: NextInput): Suggestion[] {
   const out: Suggestion[] = [];
   const running = live(input.campaigns);
-  const days = (at: number | null) => (at === null ? 0 : Math.max(0, Math.floor((input.now - at) / 86_400_000)));
+  // Null is "we do not know when this started", not "it started zero days ago". Coercing it to
+  // 0 produced two separate errors: the wording claimed a campaign had run 0 days when it may
+  // have run for months, and the unbounded-budget rule below never fired, because `0 < 3`
+  // suppressed the suggestion for exactly the campaigns whose age nobody recorded.
+  const days = (at: number | null) => (at === null ? null : Math.max(0, Math.floor((input.now - at) / 86_400_000)));
+  const ranFor = (at: number | null, phrase: string): string => {
+    const d = days(at);
+    return d === null ? phrase : `${phrase} ${d} days`;
+  };
 
   /* --------------------------------------------------- whitespace (SCOUT) */
   // A validated opportunity with no campaign behind it is the one SIGNAL signal
@@ -194,7 +202,7 @@ export function suggestNext(input: NextInput): Suggestion[] {
         title: `"${campaign.name}" is live with nothing it can publish`,
         why:
           mine.length === 0
-            ? `The campaign has run ${days(campaign.startAt)} days with no creative at all, so every impression it buys lands on nothing.`
+            ? `${ranFor(campaign.startAt, "The campaign has run")} with no creative at all, so every impression it buys lands on nothing.`
             : `All ${mine.length} of its variants are ${[...new Set(mine.map((c) => c.complianceStatus))].join("/")}, and only a passed variant can be published.`,
         evidence: { campaignId: campaign.id, creatives: mine.length, passed: passed.length },
         action: STUDIO
@@ -242,14 +250,16 @@ export function suggestNext(input: NextInput): Suggestion[] {
     const budget = budgetOf(campaign.budgetJson);
     const bound = budget.autopilotBoundMinor;
     const age = days(campaign.startAt);
-    if (typeof bound !== "number" && age >= UNBOUNDED_GRACE_DAYS) {
+    // An unrecorded start date is not evidence of a young campaign, so it does not earn the
+    // grace period — the missing bound is reported either way.
+    if (typeof bound !== "number" && (age === null || age >= UNBOUNDED_GRACE_DAYS)) {
       out.push({
         key: `budget:unbounded:${campaign.id}`,
         kind: "budget",
         urgency: "soon",
         title: `Set an autopilot bound on "${campaign.name}"`,
         why:
-          `Live ${age} days with no \`autopilotBoundMinor\`, so the autopilot falls back to its 1 000 AED default and may move money on a campaign nobody bounded on purpose.`,
+          `${age === null ? "Live, start date unknown," : `Live ${age} days`} with no \`autopilotBoundMinor\`, so the autopilot falls back to its 1 000 AED default and may move money on a campaign nobody bounded on purpose.`,
         evidence: { campaignId: campaign.id, daysLive: age, defaultBoundMinor: 100_000 },
         action: BUDGET
       });

@@ -13,8 +13,28 @@ export type ProspectReason = (typeof PROSPECT_REASONS)[number];
 /** orbit.renewal.due's churnScore is 0-100 (renewals.ts); below this a renewal is routine. */
 export const CHURN_PROSPECT_FLOOR = PROSPECT_CHURN_FLOOR;
 
-/** How much each reason says about intent: an expired quote was a hand raised. */
-const BASE_SCORE: Record<Exclude<ProspectReason, "churn_risk">, number> = { quote_expired: 70, no_policy: 30 };
+/**
+ * What each reason says about intent, as a **hand-set prior**.
+ *
+ * These are not measured propensities. Nobody regressed conversion on prospect reason, so 70
+ * does not mean "70% likely to convert" and it is not a fitted score — it is a judgement that
+ * a quote which expired is a raised hand and a customer who has never had a policy is a colder
+ * lead. Naming it a prior is the point: the outreach floor compares against it
+ * (`gte(signalProspects.score, floor)`), and a number used to decide who gets contacted should
+ * not look like it was measured when it was chosen.
+ *
+ * `churn_risk` does not appear here because its score is real input — orbit's own churn model —
+ * and is carried through unmodified.
+ *
+ * Open question, deliberately not decided here: **the prior does not decay.** A quote that
+ * expired two years ago still scores 70 and still outranks every fresh lead, because the
+ * constant never changes. Giving it a half-life would fix the ranking and would also move who
+ * clears the outreach floor, which is a product decision.
+ */
+export const PROSPECT_PRIOR = { quote_expired: 70, no_policy: 30 } as const;
+
+/** How the score was arrived at, carried into the prospect's evidence so a rank is explainable. */
+export type ProspectScoreBasis = "prior" | "model";
 
 async function upsert(
   ctx: Ctx,
@@ -76,19 +96,37 @@ export async function onProspectSignal(ctx: Ctx, e: Envelope): Promise<void> {
     case "dist.quote.expired": {
       const customerId = str("customerId");
       if (!customerId) return; // anonymous shop: nobody identified
-      await upsert(ctx, customerId, "quote_expired", BASE_SCORE.quote_expired, { productId: str("productId"), expiredAt: e.ts }, str("quoteRequestId"));
+      await upsert(
+        ctx,
+        customerId,
+        "quote_expired",
+        PROSPECT_PRIOR.quote_expired,
+        { productId: str("productId"), expiredAt: e.ts, scoreBasis: "prior" satisfies ProspectScoreBasis, scorePrior: PROSPECT_PRIOR.quote_expired },
+        str("quoteRequestId")
+      );
       return;
     }
     case "orbit.renewal.due": {
       const customerId = str("customerId");
       const score = typeof d.churnScore === "number" ? Math.round(d.churnScore) : null;
       if (!customerId || score === null || score < (ctx.policy.signalChurnProspectFloor ?? CHURN_PROSPECT_FLOOR)) return;
-      await upsert(ctx, customerId, "churn_risk", score, { expiryAt: d.expiryAt ?? null }, str("policyRef"));
+      // The score is orbit's own model output, not a prior — recorded as such so the two kinds
+      // of number on this table are distinguishable after the fact.
+      await upsert(ctx, customerId, "churn_risk", score, { expiryAt: d.expiryAt ?? null, scoreBasis: "model" satisfies ProspectScoreBasis }, str("policyRef"));
       return;
     }
     case "core.customers.created": {
       const customerId = str("id");
-      if (customerId) await upsert(ctx, customerId, "no_policy", BASE_SCORE.no_policy, {}, null);
+      if (customerId) {
+        await upsert(
+          ctx,
+          customerId,
+          "no_policy",
+          PROSPECT_PRIOR.no_policy,
+          { scoreBasis: "prior" satisfies ProspectScoreBasis, scorePrior: PROSPECT_PRIOR.no_policy },
+          null
+        );
+      }
       return;
     }
     case "axis.policy.issued": {
