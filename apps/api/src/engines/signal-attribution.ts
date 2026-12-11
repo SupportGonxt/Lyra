@@ -139,40 +139,57 @@ export async function funnelByCampaign(
     /**
      * Distinct **people** at each stage, not touches.
      *
-     * The flat counts above are touches, and a person is not a touch: one person who saw four
-     * campaigns is four impressions and one human. Every marketing decision — how many leads,
-     * what conversion rate, how big the audience — is about people, so a funnel that offers
-     * only touch counts invites a rate computed over a denominator that counts the same person
-     * repeatedly. Both numbers are reported because both are true; the difference between them
-     * is the fact.
+     * A person is one identity across an anonymous id and a customer id. `coalesce(customer_id,
+     * anon_id)` was the first attempt and it was wrong: a visitor who browses anonymously and
+     * later signs in is `anon_1` on the first four touches and `cus_1` on the fifth, so the
+     * naive count reported two people. The anonymous ids are linked to the customer they
+     * eventually belonged to first, then de-duplicated, so the ascent from browser to customer
+     * is one person throughout.
      */
     people: { impressions: number; clicks: number; visits: number; leads: number; binds: number };
     /**
      * Touches carrying neither a customer id nor an anonymous id.
      *
-     * These cannot be deduplicated, cannot be joined to a person, and are therefore excluded
-     * from `people` rather than counted once each — a touch with no identity is not evidence
-     * of a distinct person. Reported so the gap is visible instead of silently absorbed.
+     * These cannot be de-duplicated, cannot be joined to a person, and are therefore excluded
+     * from `people` rather than counted once each. Reported so the gap is visible.
      */
     unidentifiable: number;
   }>
 > {
   const ev = schema.signalAttributionEvents;
+  // Grouped by identity as well as by stage, so the link between an anonymous id and the
+  // customer it became can be read off the same rows. Cardinality is distinct people per
+  // campaign, channel and stage — the thing being counted.
   const rows = await ctx.db
     .select({
       campaignId: ev.campaignId,
       channel: ev.channel,
       touchType: ev.touchType,
+      customerId: ev.customerId,
+      anonId: ev.anonId,
       n: sql<number>`count(*)`,
-      value: sql<number>`coalesce(sum(${ev.valueMinor}), 0)`,
-      // One identity per touch, customer first: an anonymous id is a browser, a customer id
-      // is a person, and a person is the stronger claim about who was reached.
-      identities: sql<number>`count(distinct coalesce(${ev.customerId}, ${ev.anonId}))`,
-      unidentified: sql<number>`sum(case when ${ev.customerId} is null and ${ev.anonId} is null then 1 else 0 end)`
+      value: sql<number>`coalesce(sum(${ev.valueMinor}), 0)`
     })
     .from(ev)
     .where(and(eq(ev.tenantId, ctx.tenantId), gte(ev.ts, since), sql`${ev.ts} < ${until}`))
-    .groupBy(ev.campaignId, ev.channel, ev.touchType);
+    .groupBy(ev.campaignId, ev.channel, ev.touchType, ev.customerId, ev.anonId);
+
+  // Which customer an anonymous browser turned out to be. The first association wins; the
+  // window is the same one the funnel reports over, so the mapping never refers to a period
+  // the reader cannot see.
+  const anonToCustomer = new Map<string, string>();
+  for (const row of rows) {
+    if (row.customerId && row.anonId && !anonToCustomer.has(row.anonId)) {
+      anonToCustomer.set(row.anonId, row.customerId);
+    }
+  }
+  const personOf = (customerId: string | null, anonId: string | null): string | null => {
+    if (customerId) return `c:${customerId}`;
+    if (!anonId) return null;
+    // The browser resolved to a customer: same person, so the same key.
+    const linked = anonToCustomer.get(anonId);
+    return linked ? `c:${linked}` : `a:${anonId}`;
+  };
 
   type Stage = "impressions" | "clicks" | "visits" | "leads" | "binds";
   const STAGE_OF: Record<string, Stage> = {
@@ -192,7 +209,7 @@ export async function funnelByCampaign(
     leads: number;
     binds: number;
     valueMinor: number;
-    people: Record<Stage, number>;
+    people: Record<Stage, Set<string>>;
     unidentifiable: number;
   }>();
 
@@ -207,20 +224,48 @@ export async function funnelByCampaign(
       leads: 0,
       binds: 0,
       valueMinor: 0,
-      people: { impressions: 0, clicks: 0, visits: 0, leads: 0, binds: 0 },
+      people: {
+        impressions: new Set<string>(),
+        clicks: new Set<string>(),
+        visits: new Set<string>(),
+        leads: new Set<string>(),
+        binds: new Set<string>()
+      },
       unidentifiable: 0
     };
+    const person = personOf(row.customerId, row.anonId);
     const stage = STAGE_OF[row.touchType];
-    agg.unidentifiable += Number(row.unidentified ?? 0);
-    if (!stage) continue;
-    // An unknown touch type is counted in no stage — the funnel has four stages and a row
-    // that is not one of them must not be folded into the nearest one.
-    agg[stage] += Number(row.n);
-    agg.people[stage] += Number(row.identities ?? 0);
+    if (!person) agg.unidentifiable += Number(row.n ?? 0);
+    if (!stage) {
+      // An unknown touch type is counted in no stage: the funnel has five and a row that is
+      // not one of them must not be folded into the nearest.
+      byKey.set(key, agg);
+      continue;
+    }
+    agg[stage] += Number(row.n ?? 0);
+    if (person) agg.people[stage].add(person);
     if (row.touchType === "bind") agg.valueMinor += Number(row.value ?? 0);
     byKey.set(key, agg);
   }
-  return [...byKey.values()];
+
+  return [...byKey.values()].map((agg) => ({
+    campaignId: agg.campaignId,
+    channel: agg.channel,
+    impressions: agg.impressions,
+    clicks: agg.clicks,
+    visits: agg.visits,
+    leads: agg.leads,
+    binds: agg.binds,
+    valueMinor: agg.valueMinor,
+    people: {
+      impressions: agg.people.impressions.size,
+      clicks: agg.people.clicks.size,
+      visits: agg.people.visits.size,
+      leads: agg.people.leads.size,
+      binds: agg.people.binds.size
+    },
+    unidentifiable: agg.unidentifiable
+  }));
 }
 
 export interface AcquisitionCostRange {

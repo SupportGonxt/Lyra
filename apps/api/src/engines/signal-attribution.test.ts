@@ -377,3 +377,28 @@ describe("funnelByCampaign — people against touches", () => {
     expect(rows.reduce((n, r) => n + r.people.leads, 0)).toBe(2);
   });
 });
+
+describe("funnelByCampaign — one person across an anonymous and a signed-in id", () => {
+  it("counts a visitor who later signed in as ONE person, not two", async () => {
+    // The browser first, under an anonymous id.
+    await recordTouch(ctx, { touchType: "visit", channel: "meta", campaignId: "cmp_1", anonId: "anon_9" });
+    await recordTouch(ctx, { touchType: "visit", channel: "meta", campaignId: "cmp_1", anonId: "anon_9" });
+    // The same person, now known, on a later touch that carries both ids.
+    ctx = await makeCtx(ctx.now + 5_000);
+    await recordTouch(ctx, { touchType: "visit", channel: "meta", campaignId: "cmp_1", customerId: "cus_9", anonId: "anon_9" });
+
+    const [row] = await funnelByCampaign(ctx, 0, ctx.now + 1);
+    expect(row!.visits).toBe(3);
+    // `coalesce(customer_id, anon_id)` without linking reported 2 here: `a:anon_9` and
+    // `c:cus_9` were two different people.
+    expect(row!.people.visits).toBe(1);
+  });
+
+  it("still counts two genuinely different browsers as two people", async () => {
+    await recordTouch(ctx, { touchType: "visit", channel: "meta", campaignId: "cmp_1", anonId: "anon_a" });
+    await recordTouch(ctx, { touchType: "visit", channel: "meta", campaignId: "cmp_1", anonId: "anon_b" });
+
+    const [row] = await funnelByCampaign(ctx, 0, ctx.now + 1);
+    expect(row!.people.visits).toBe(2);
+  });
+});
