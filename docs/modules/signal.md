@@ -22,6 +22,13 @@ Reviewer · SIGNAL Module Admin · Developer (pixel/feeds).
 - **Compliance pre-flight**: every creative passes a claims classifier tuned to
   CBUAE marketing/telemarketing rules + tenant legal phrases; hard-block list,
   soft-flag lane to human Compliance Reviewer; nothing publishes unchecked.
+  A fourth lane checks the **figures**: `verifyMaterialClaims` takes every
+  percentage and amount in the copy and fails any the brief did not supply, so
+  "save 40%" cannot be invented by the model and publish. It is deliberately
+  narrower than full groundedness — a step count and a list index are not
+  claims, and a gate that blocks them is a gate the copywriter routes around.
+  A failure flags rather than blocks: the draft persists with an
+  `ungrounded_figure` finding and waits for a human.
 - Asset versioning, rights metadata, performance annotations feeding back into
   generation ("winning-pattern memory" per tenant).
 
@@ -39,6 +46,18 @@ Reviewer · SIGNAL Module Admin · Developer (pixel/feeds).
   platform's own lookalike is not built yet; ADR-0113 sets its consent rule.
 - Bind-probability + predicted-LTV models score prospects; value-based bidding
   exports to ad platforms (Google/Meta APIs via connectors; TikTok v1.1).
+- **Value per segment** (SIG-037, `GET /v1/signal/segments/value`). Segments
+  ranked by expected value per request, not by volume or conversion rate alone.
+  EV needs a cost per request, so without a configured CAC the ranking returns
+  `evRanked: false`, every `evPerRequestMinor` null and `no_cac` in
+  `incomplete`. A segment that appears free always wins; a ranking built on a
+  missing input is an artefact of the gap, not a finding.
+- **Demand direction** (SIG-036, `GET /v1/signal/demand/forward`). Where demand
+  is heading, read from leading indicators — renewal retention, quote hit rate,
+  panel response rate, quote-to-bind rate — rather than from issues, which only
+  report what has already been sold. Each signal carries the observations it
+  was read from and a statement with its basis in it. A move under 2% is
+  reported flat; the direction is a description of the past, never a forecast.
 - Marketing at three scales (ADR-0091). **Prospects** are identified people
   other modules reported, by event: a lapsed comparison (`quote_expired`), a
   renewal at churn risk (`churn_risk`, left to ORBIT's journeys), a customer
@@ -47,7 +66,13 @@ Reviewer · SIGNAL Module Admin · Developer (pixel/feeds).
   is written from that person's one reason and gated by `checkOutreachDraft`.
   **Responses** (`signal_responses`) record the send, delivered/read receipts,
   replies, binds and opt-outs against the campaign, the audience and the
-  person at once.
+  person at once. A prospect's prior **decays**: half of it every 90 days from
+  the fact it rests on, recomputed on the cron before the acquisition sweep
+  reads the score. A score is a judgement about present intent, and one from
+  two years ago outranking every fresh lead is a ranking the evidence cannot
+  carry. `churn_risk` is never decayed — that is ORBIT's model on its own time
+  base, and running it through a half-life here would invent a model SIGNAL
+  does not have.
 
 ### 2.3 Budget autopilot
 - Daily loop: marginal CAC/LTV per channel×campaign → reallocation proposals;
