@@ -1479,6 +1479,55 @@ export async function seed(db: CoreDb, opts: SeedOptions = {}): Promise<SeedResu
     createdAt: now,
     updatedAt: issuedAt
   });
+  /* ------------------------------------ the desk's unsolved work */
+  // Three of AXIS's own hero tiles read zero without these, so each one's drill-down could be
+  // neither demonstrated nor end-to-end tested (e2e/hero-drilldown.spec.ts skipped all three on
+  // `counted === 0`). A demo whose exceptions screen has no exception is the same defect as a
+  // cert that expired before the demo: the product looks like it does less than it does.
+  //
+  // One urgent request nobody has priced closes two of them at once — and that is what an
+  // urgent request nobody answers actually looks like, rather than a contrived pair of rows.
+  // The case has no quote request behind it at all, which is why nobody has priced it: an agent
+  // opened it from the phone and it has not fanned out. Inventing a request with zero responses
+  // would also have worked and would have put a second request in every query that assumes one.
+  const silentCaseId = id("cs", now + 1);
+  await db.insert(schema.axisCases).values({
+    id: silentCaseId,
+    tenantId,
+    ref: "GNX-2601-0002",
+    kind: "quote",
+    customerId,
+    productLine: "motor",
+    channelId: channels.web,
+    quoteRequestId: null,
+    // `quoting` is an open desk status and `urgent` is the lens the exceptions screen filters on;
+    // the SLA is already blown, which is why it is on the exceptions board at all.
+    status: "quoting",
+    slaDueAt: now - 2 * DAY,
+    ownerRef: `user:${users["axis.agent"]}`,
+    teamId: teams.motor,
+    priority: "urgent",
+    source: "api",
+    currency: "AED",
+    createdAt: now - 3 * DAY,
+    updatedAt: now - 3 * DAY
+  });
+  // A document nobody has read: `received` is exactly the state "not read yet" counts.
+  await db.insert(schema.axisDocuments).values({
+    id: id("doc", now),
+    tenantId,
+    caseId: silentCaseId,
+    fileId: id("fil", now),
+    docType: "mulkiya",
+    extractionJson: null,
+    extractionConfidence: null,
+    extractionModel: null,
+    wordingJson: null,
+    verifiedBy: null,
+    verifiedAt: null,
+    status: "received",
+    createdAt: now - DAY
+  });
   // docs/27 F13: the winning quote is the `dist_quote_responses` row the panel
   // already wrote. There is no second `axis_quotes` row saying the same thing —
   // the sale points at the answer the provider actually gave.
