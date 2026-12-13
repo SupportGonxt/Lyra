@@ -9,6 +9,7 @@ import {
   DEFAULT_K_FLOOR,
   emit,
   exactReach,
+  kAnonymityFloor,
   targetablePool,
   type AttributeCount,
   type Ctx,
@@ -259,7 +260,11 @@ export async function audienceReach(
   selection: readonly Selection[],
   opts: { floor?: number } = {}
 ): Promise<ReachResult> {
-  const floor = opts.floor ?? DEFAULT_K_FLOOR;
+  // **Raise, never lower.** `kAnonymityFloor` supplies the tenant's floor (the platform default
+  // when unset) and the caller's value may only move it up. Taking `opts.floor ?? DEFAULT_K_FLOOR`
+  // alone meant a caller passing `floor: 1` was handed counts at the individual level — the one
+  // thing the floor exists to prevent — and nothing downstream re-checked it.
+  const floor = Math.max(kAnonymityFloor(ctx.policy, "signal"), opts.floor ?? 0);
   const tagSets = await bookTagSets(ctx);
   return exactReach(tagSets, selection, { floor, pack: ctx.policy.domainPack });
 }
@@ -277,7 +282,7 @@ export async function audienceOverlapFor(
   b: readonly Selection[],
   opts: { floor?: number } = {}
 ): Promise<OverlapResult> {
-  const floor = opts.floor ?? DEFAULT_K_FLOOR;
+  const floor = Math.max(kAnonymityFloor(ctx.policy, "signal"), opts.floor ?? 0);
   const tagSets = await bookTagSets(ctx);
   return audienceOverlap(tagSets, a, b, { floor, pack: ctx.policy.domainPack });
 }

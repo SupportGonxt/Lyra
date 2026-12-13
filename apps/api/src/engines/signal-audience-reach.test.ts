@@ -91,16 +91,27 @@ beforeAll(async () => {
 }, 120_000);
 
 describe("audienceReach over the book", () => {
-  it("measures the intersection rather than reporting the smallest marginal", async () => {
+  it("withholds an intersection the marginals would have reported", async () => {
     const r = await audienceReach(ctx, [
       { axis: "region", values: ["dubai"] },
       { axis: "ageband", values: ["25-34"] }
-    ], { floor: 5 });
-    // Marginals: dubai 23, 25-34 24 (fixture + the seeded customer) -> ceiling 23.
-    // The truth is 15.
-    expect(r.exact).toBe(15);
+    ]);
+    // Marginals: dubai 23, 25-34 24 (fixture + the seeded customer) -> ceiling 23, which is
+    // what an implementation that reported the smallest marginal would have said.
     expect(r.ceiling).toBe(23);
-    expect(r.exact).toBeLessThan(r.ceiling);
+    // The truth is 15, which is under the floor — so it is withheld rather than flagged. A
+    // caller that ignored `suppressed` used to be handed all 15.
+    expect(r.exact).toBeNull();
+    expect(r.suppressed).toBe(true);
+    expect(r.shareOfBook).toBeNull();
+  });
+
+  it("reports a selection that clears the floor", async () => {
+    // The same book, asked something reportable: evidence that the count is measured and not
+    // merely withheld from everything.
+    const r = await audienceReach(ctx, [{ axis: "region", values: ["dubai"] }]);
+    expect(r.exact).toBe(23);
+    expect(r.suppressed).toBe(false);
   });
 
   it("suppresses an intersection below the floor even when the marginals clear it", async () => {

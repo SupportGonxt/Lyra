@@ -311,10 +311,13 @@ describe("exactReach", () => {
   ];
 
   it("measures the intersection instead of returning the smallest marginal", () => {
+    // Floor 5 rather than 20: this test is about the *measurement* — 12 is below the default
+    // floor, so at floor 20 the count is withheld and there is nothing left to observe. The
+    // suppression itself is the next test's subject.
     const r = exactReach(book, [
       { axis: "region", values: ["dubai"] },
       { axis: "ageband", values: ["30s"] }
-    ], { floor: 20 });
+    ], { floor: 5 });
     // ceiling (estimateReach) is min(22 dubai, 21 30s) = 21. The truth is 12.
     expect(r.ceiling).toBe(21);
     expect(r.exact).toBe(12);

@@ -438,3 +438,92 @@ describe("POST /audiences/suggest", () => {
     expect((JSON.parse(row.definitionJson) as StoredDefinition).targeting.subject).toBe("routed subject");
   });
 });
+
+// docs/17 SIG-028: reach and overlap were built in the engine and mounted on no route, so an
+// operator could not ask either question from the product. These exercise them over HTTP, on the
+// fixture book described at the top of this file (region=gauteng 55, lsm=7 30, lsm=8 25,
+// lsm=5 10 — under the floor — and a protected-axis cell).
+describe("POST /audiences/reach and /audiences/overlap", () => {
+  const app = (actor: Ctx["actor"]): Hono<App> => {
+    const a = new Hono<App>();
+    a.onError(onError);
+    a.notFound((c) => onError(notFound(c.req.path), c));
+    a.use("*", async (c, next) => {
+      c.set("ctx", { ...ctx, actor });
+      await next();
+    });
+    a.route("/", signalRoutes);
+    return a;
+  };
+
+  const post = async (a: Hono<App>, path: string, payload: unknown) => {
+    const res = await a.fetch(
+      new Request(`http://api.test${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload)
+      })
+    );
+    return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+  };
+
+  const actorWith = (id: string, permissions: string[]): Ctx["actor"] => ({
+    kind: "user",
+    id,
+    tenantId,
+    grants: [{ roleKey: "test", permissions: permissions as Ctx["actor"]["grants"][number]["permissions"] }]
+  });
+
+  const allowed = () => actorWith("u_planner", ["signal:audiences:estimate"]);
+
+  it("measures a selection against the book", async () => {
+    const res = await post(app(allowed()), "/audiences/reach", {
+      selection: [{ axis: "region", values: ["gauteng"] }]
+    });
+    expect(res.status).toBe(200);
+    expect(res.body.exact).toBe(55);
+    expect(res.body.suppressed).toBe(false);
+  });
+
+  it("withholds a combination that is above zero and under the floor", async () => {
+    const res = await post(app(allowed()), "/audiences/reach", {
+      selection: [{ axis: "lsm", values: ["5"] }]
+    });
+    expect(res.status).toBe(200);
+    // The cell holds 10 people. Returning 10 beside `suppressed: true` suppressed nothing.
+    expect(res.body.exact).toBeNull();
+    expect(res.body.suppressed).toBe(true);
+    expect(res.body.shareOfBook).toBeNull();
+  });
+
+  it("cannot be asked for a floor lower than the tenant's", async () => {
+    const res = await post(app(allowed()), "/audiences/reach", {
+      selection: [{ axis: "lsm", values: ["5"] }],
+      floor: 1
+    });
+    expect(res.status).toBe(200);
+    // The requested floor is ignored in favour of the higher of the two.
+    expect(res.body.floor).toBeGreaterThanOrEqual(20);
+    expect(res.body.exact).toBeNull();
+  });
+
+  it("reports how much two audiences share, and the union", async () => {
+    const res = await post(app(allowed()), "/audiences/overlap", {
+      a: [{ axis: "region", values: ["gauteng"] }],
+      b: [{ axis: "lsm", values: ["7"] }]
+    });
+    expect(res.status).toBe(200);
+    // All 30 of lsm=7 are in gauteng's 55, so only A has anyone the other does not reach.
+    expect(res.body.both).toBe(30);
+    expect(res.body.onlyA).toBe(25);
+    expect(res.body.onlyB).toBe(0);
+    expect(res.body.aCoveredByB as number).toBeCloseTo(30 / 55, 5);
+  });
+
+  it("refuses an actor without signal:audiences:estimate", async () => {
+    const res = await post(app(actorWith("u_reader", ["signal:audiences:read"])), "/audiences/reach", {
+      selection: [{ axis: "region", values: ["gauteng"] }]
+    });
+    expect(res.status).toBe(403);
+  });
+});

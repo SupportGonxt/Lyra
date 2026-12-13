@@ -12,7 +12,7 @@ import { body, csvBody, listParams, parse } from "../http.js";
 import { must } from "../rows.js";
 import { meterEgress } from "../engines/egress.js";
 import { generateCreativeImage, generateCreatives } from "../engines/signal-creative.js";
-import { attributeCounts, suggestTargeting } from "../engines/signal-audience.js";
+import { attributeCounts, audienceOverlapFor, audienceReach, suggestTargeting } from "../engines/signal-audience.js";
 import { expandAudience } from "../engines/signal-lookalike.js";
 import { creativeContextFor, planAudience, planCampaign } from "../engines/signal-campaign-plan.js";
 import { runBudgetAutopilot } from "../engines/signal-autopilot.js";
@@ -98,6 +98,57 @@ signalRoutes.post("/audiences/suggest", async (c) => {
     signalCount: null
   });
   return c.json(result, 201);
+});
+
+const SelectionBody = z.object({
+  /** A targetable axis from the pack, e.g. `emirate`, `age_band`, `has_vehicle`. */
+  axis: z.string().trim().min(1).max(60),
+  /** The values to match on that axis. An empty list matches nobody and is refused. */
+  values: z.array(z.string().trim().min(1).max(120)).min(1).max(50)
+});
+
+const ReachBody = z.object({
+  selection: z.array(SelectionBody).min(1).max(10),
+  /**
+   * A floor higher than the tenant's, never lower. `audienceReach` applies both and takes the
+   * larger, so this can only make the answer more conservative.
+   */
+  floor: z.number().int().min(1).max(10_000).optional()
+});
+
+// docs/17 SIG-028: **how many people this selection actually reaches**, measured against the
+// book rather than estimated from the marginals.
+//
+// The distinction is the point. `countAttributes` reports each axis on its own, and four
+// attributes that each describe thousands can intersect on eleven people — the combination is
+// what identifies them, and the marginals cannot see it. `exactReach` returns the intersection,
+// suppresses when it is below the floor, names the ceiling when the matching is incomplete, and
+// carries drop-one attribution so an axis that narrows nothing is visible before it is funded.
+//
+// Not consequential (CLAUDE.md rule 4): it reads the book and reports a count.
+signalRoutes.post("/audiences/reach", async (c) => {
+  const ctx = ctxOf(c);
+  require_(ctx.actor, "signal:audiences:estimate", { tenantId: ctx.tenantId, module: "signal" });
+  const input = await body(c, ReachBody);
+  const result = await audienceReach(ctx, input.selection, input.floor === undefined ? {} : { floor: input.floor });
+  return c.json(result, 200);
+});
+
+const OverlapBody = z.object({
+  a: z.array(SelectionBody).min(1).max(10),
+  b: z.array(SelectionBody).min(1).max(10),
+  floor: z.number().int().min(1).max(10_000).optional()
+});
+
+// Two audiences can each be large and largely the same people. Summing their counts overstates
+// reach and only the union is true; `bCoveredByA` is the number a planner plans with — adding B
+// to a plan that already buys A reaches that share of B's people again.
+signalRoutes.post("/audiences/overlap", async (c) => {
+  const ctx = ctxOf(c);
+  require_(ctx.actor, "signal:audiences:estimate", { tenantId: ctx.tenantId, module: "signal" });
+  const input = await body(c, OverlapBody);
+  const result = await audienceOverlapFor(ctx, input.a, input.b, input.floor === undefined ? {} : { floor: input.floor });
+  return c.json(result, 200);
 });
 
 const LookalikeBody = z.object({

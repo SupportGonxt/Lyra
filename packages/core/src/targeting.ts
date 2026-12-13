@@ -360,8 +360,15 @@ export interface AxisContribution {
 }
 
 export interface ReachResult {
-  /** The measured count of customers matching the whole selection. */
-  readonly exact: number;
+  /**
+   * The measured count of customers matching the whole selection.
+   *
+   * **Null when the intersection is above zero but below the floor.** Returning the number and
+   * a `suppressed` flag beside it suppressed nothing: any caller that read `exact` and ignored
+   * the flag was handed the count of a group too small to report. Zero is returned as 0 —
+   * "nobody matches" identifies no one, and a caller needs to tell it from "not reportable".
+   */
+  readonly exact: number | null;
   /**
    * **True when the intersection is below the k-anonymity floor.**
    *
@@ -415,12 +422,14 @@ export function exactReach(
 
   const exact = hits.length;
   const suppressed = exact < floor;
+  // A suppressed count is withheld, not flagged. See `ReachResult.exact`.
+  const reportable = exact > 0 && exact < floor ? null : exact;
   return {
-    exact,
+    exact: reportable,
     suppressed,
     floor,
     bookSize,
-    shareOfBook: suppressed || bookSize === 0 ? null : exact / bookSize,
+    shareOfBook: reportable === null || bookSize === 0 ? null : reportable / bookSize,
     ceiling,
     attribution
   };
