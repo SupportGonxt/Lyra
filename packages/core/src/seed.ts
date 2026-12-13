@@ -625,9 +625,19 @@ export async function seed(db: CoreDb, opts: SeedOptions = {}): Promise<SeedResu
     throw new Error("refusing to seed production with the built-in demo password — pass an explicit password");
   }
   const now = opts.now ?? T0;
-  // The wall clock, for the one field whose meaning is "relative to today" rather than "relative
-  // to the pinned seed epoch". See the Shariah certificate below.
-  const shariahNow = opts.now ?? Date.now();
+  // The wall clock, for every field whose meaning is **"relative to today"** rather than
+  // "relative to the pinned seed epoch".
+  //
+  // `now` is pinned to T0 so ids reproduce, and that is right for history: a quote requested on
+  // 6 January is a quote requested on 6 January however long the database sits. It is wrong for
+  // anything facing *forward*, because those dates do not age, they pass. Pinned to T0 they all
+  // fell due within weeks of the epoch and the demo decayed in silence: the Shariah certificate
+  // expired on 2026-12-07, the only quote expired on 2026-01-20, the renewal policy left the
+  // 45-day window on 2026-01-26, and the NBO proposal was swept as expired on 2026-02-05. Four
+  // flows dead, no test red, because the tests build their own fixtures.
+  //
+  // A caller passing an explicit `now` still gets deterministic dates for all of it.
+  const wall = opts.now ?? Date.now();
   const existing = await db
     .select({ id: schema.tenants.id })
     .from(schema.tenants)
@@ -998,8 +1008,8 @@ export async function seed(db: CoreDb, opts: SeedOptions = {}): Promise<SeedResu
           // stopped being sellable as takaful — `shariahCertified` returned false, `SURPLUS-DIST`'s
           // precondition refused it, and nothing announced the change. A caller that passes an
           // explicit `now` still gets a deterministic certificate.
-          certifiedAt: shariahNow - 30 * DAY,
-          expiresAt: shariahNow + 335 * DAY
+          certifiedAt: wall - 30 * DAY,
+          expiresAt: wall + 335 * DAY
         }
       }),
       status: "active",
@@ -1391,7 +1401,7 @@ export async function seed(db: CoreDb, opts: SeedOptions = {}): Promise<SeedResu
     currency: "AED",
     sharedWithCustomerAt: now + 40_000,
     state: "complete",
-    expiresAt: now + 14 * DAY,
+    expiresAt: wall + 14 * DAY,
     createdAt: now,
     updatedAt: now + 40_000
   });
@@ -1436,7 +1446,7 @@ export async function seed(db: CoreDb, opts: SeedOptions = {}): Promise<SeedResu
       valueScore: row.valueScore,
       rationaleKey: row.rationaleKey,
       latencyMs: 900 + r * 350,
-      validUntil: now + 14 * DAY,
+      validUntil: wall + 14 * DAY,
       createdAt: now + 1_000 * (r + 1),
       updatedAt: now + 1_000 * (r + 1)
     });
@@ -1446,6 +1456,9 @@ export async function seed(db: CoreDb, opts: SeedOptions = {}): Promise<SeedResu
   /* ------------------------------------ the sale: case -> quote -> policy -> money */
   const won = responses[0]!; // the customer took the cheapest
   const caseId = id("cs", now);
+  // T0-relative, and it must stay that way: `monthKey(issuedAt)` keys the ledger batch that
+  // posts the policy, and the ledger's periods are seeded around T0. Moving this to the wall
+  // clock asks for a period in a month that does not exist.
   const issuedAt = now + 2 * DAY;
   await db.insert(schema.axisCases).values({
     id: caseId,
@@ -1540,8 +1553,8 @@ export async function seed(db: CoreDb, opts: SeedOptions = {}): Promise<SeedResu
     offeringId: offerings[won.key],
     channelId: channels.web,
     policyNo: "CDR-MOT-2501-664118",
-    startAt: now - 345 * DAY,
-    endAt: now + 20 * DAY,
+    startAt: wall - 345 * DAY,
+    endAt: wall + 20 * DAY,
     premiumMinor: won.premiumMinor,
     currency: "AED",
     commissionMinor: sale.grossMinor,
@@ -1585,7 +1598,7 @@ export async function seed(db: CoreDb, opts: SeedOptions = {}): Promise<SeedResu
     reasonKey: "nbo.reason.motor_to_home",
     reasonJson: JSON.stringify({ signals: ["villa_address", "high_vehicle_value", "no_home_policy"] }),
     state: "proposed",
-    expiresAt: now + 30 * DAY,
+    expiresAt: wall + 30 * DAY,
     createdAt: now,
     updatedAt: now
   });
