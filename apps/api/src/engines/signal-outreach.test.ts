@@ -5,7 +5,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { PolicyJson, EntitlementsJson, schema } from "@lyra/db";
-import { permissionsForRole, type Actor, type Ctx } from "@lyra/core";
+import { permissionsForRole, holdoutSalt, isHeldOut, type Actor, type Ctx } from "@lyra/core";
 import { Gateway, makeStub } from "@lyra/model-gateway";
 import { acquisitionCampaigns, audienceRuleProblem, inQuietHours, onLeadConverted, recipientsFor, runAcquisitionSweep } from "./signal-outreach.js";
 import { recordTouch } from "./signal-attribution.js";
@@ -413,6 +413,50 @@ describe("prospect-sourced audiences", () => {
       );
     }
     expect(await recipientsFor(ctx, { id: "cmp_1", name: "x", audienceId: "aud_1" })).toHaveLength(621);
+  });
+
+  it("withholds the configured share from the sender, by the function the readout uses", async () => {
+    await seedCampaign();
+    const n = 400;
+    const rows = Array.from({ length: n }, (_, i) => i);
+    for (let i = 0; i < rows.length; i += 50) {
+      const chunk = rows.slice(i, i + 50);
+      await ctx.db.insert(schema.customers).values(
+        chunk.map((k) => ({ id: `cus_hold_${k}`, tenantId: "t_1", nameJson: "{}", tagsJson: JSON.stringify(["prospect"]), createdAt: ctx.now, updatedAt: ctx.now }))
+      );
+      await ctx.db.insert(schema.consents).values(
+        chunk.map((k) => ({
+          id: `con_hold_${k}`,
+          tenantId: "t_1",
+          customerId: `cus_hold_${k}`,
+          purposesJson: JSON.stringify({ marketing: true }),
+          channelOptinsJson: JSON.stringify({ whatsapp: true }),
+          source: "portal",
+          ts: ctx.now
+        }))
+      );
+    }
+
+    // The study is off unless a tenant configures it — the test above pins that. Turn it on the
+    // only way an operator can.
+    const study: Ctx = {
+      ...ctx,
+      policy: PolicyJson.parse({
+        autoApprove: ["signal.outreach_send"],
+        moduleConfig: { signal: { enabled: true, settings: { holdoutBps: 1000 } } }
+      })
+    };
+    const reached = (await recipientsFor(study, { id: "cmp_1", name: "x", audienceId: "aud_1" }))
+      .map((r) => r.customerId)
+      .filter((id) => id.startsWith("cus_hold_"))
+      .sort();
+
+    const salt = holdoutSalt("t_1");
+    const expected = rows.map((k) => `cus_hold_${k}`).filter((id) => !isHeldOut(id, salt, 1000)).sort();
+    // Exactly the people the readout will call "treated" — not merely "fewer than before".
+    expect(reached).toEqual(expected);
+    expect(expected.length).toBeGreaterThan(0);
+    expect(expected.length).toBeLessThan(n);
   });
 });
 

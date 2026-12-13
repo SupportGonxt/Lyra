@@ -20,6 +20,7 @@ import { acquisitionCostRange, funnelByCampaign } from "../engines/signal-attrib
 import { experimentReadout } from "../engines/signal-experiment.js";
 import { forwardDemand } from "../engines/signal-forward-demand.js";
 import { segmentValue } from "../engines/signal-segment-value.js";
+import { incrementalityFor, holdoutBpsConfigured } from "@lyra/core";
 import { publishCreative } from "../engines/signal-publish.js";
 import { aeoAssistants, aeoWeeks, latestCitations, openerFor as aeoOpener } from "../engines/signal-aeo-monitor.js";
 import { gatherNext, suggestNext } from "../engines/signal-next.js";
@@ -433,6 +434,18 @@ signalRoutes.get("/segments/value", async (c) => {
   const asked = Number(c.req.query("days") ?? 90);
   const days = Number.isInteger(asked) && asked >= 1 && asked <= 730 ? asked : 90;
   return c.json(await segmentValue(ctx, { days }));
+});
+
+signalRoutes.get("/incrementality/readout", async (c) => {
+  const ctx = ctxOf(c);
+  require_(ctx.actor, "signal:spend:read", { tenantId: ctx.tenantId, module: "signal" });
+  const asked = Number(c.req.query("days") ?? 90);
+  const days = Number.isInteger(asked) && asked <= 730 && asked >= 1 ? asked : 90;
+  const until = Date.now();
+  const since = until - days * 86_400_000;
+  const raw = c.req.query("holdoutBps");
+  const bps = holdoutBpsConfigured(raw === undefined ? undefined : Number(raw));
+  return c.json(await incrementalityFor(ctx, since, until, bps));
 });
 
 signalRoutes.get("/experiments/:id/readout", async (c) => {

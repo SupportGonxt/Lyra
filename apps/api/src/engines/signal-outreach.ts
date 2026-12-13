@@ -12,7 +12,7 @@ import {
   LOOKALIKE_PURPOSES,
   consentCovers,
   type ConsentPurpose,
-  type Ctx, moduleSettings } from "@lyra/core";
+  type Ctx, moduleSettings, holdoutBpsConfigured, holdoutSalt, isHeldOut } from "@lyra/core";
 import { promptNouns, type Gateway, type PromptNouns } from "@lyra/model-gateway";
 import { recordTouch } from "./signal-attribution.js";
 import { currentPurposes, suppressedCustomerIds } from "./signal-consent.js";
@@ -101,7 +101,17 @@ export async function recipientsFor(ctx: Ctx, campaign: OutreachCampaign): Promi
   // as floors rather than audience rules — a tenant may build any audience it
   // likes, and none of them may reach somebody these suppress. Scoped to the
   // members in hand, so the cost is the audience's, not the tenant's.
-  const floor = await suppressionFloor(ctx, moduleSettings(ctx.policy, "signal").settings, members);
+  const settings = moduleSettings(ctx.policy, "signal").settings;
+  const floor = await suppressionFloor(ctx, settings, members);
+
+  // Incrementality holdout (SIG-059). A person withheld from marketing has to be withheld by the
+  // sender too, or the control group is contaminated and the readout ends up measuring the
+  // sender's targeting rather than the marketing's effect. Same function, same salt as the
+  // readout, so the two cannot drift.
+  const holdoutBps = holdoutBpsConfigured(
+    typeof settings["holdoutBps"] === "number" ? (settings["holdoutBps"] as number) : undefined
+  );
+  const salt = holdoutSalt(ctx.tenantId);
 
   // Every member's latest consent, in chunks: D1 binds at most 100 parameters
   // per statement, and the max(ts) subquery picks each customer's newest row.
@@ -125,6 +135,7 @@ export async function recipientsFor(ctx: Ctx, campaign: OutreachCampaign): Promi
   const out: Recipient[] = [];
   for (const customerId of members) {
     if (floor.byCustomer.has(customerId)) continue;
+    if (isHeldOut(customerId, salt, holdoutBps)) continue;
     const consent = consentByCustomer.get(customerId);
     if (!consent) continue;
     let purposes: { marketing?: boolean } = {};

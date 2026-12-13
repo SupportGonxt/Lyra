@@ -516,6 +516,7 @@ no out-of-band tooling. Verification is a scripted role walkthrough per release.
 | SIG-056 | Server-side first-party event collection with consent gating | M | M4 | T | ☐ |
 | SIG-057 | Attribution reported as ranges with method disclosed; no false precision | M | M4 | T,A | ☐ |
 | SIG-058 | Path/touch analysis to conversion available | S | M4 | T | ☐ |
+| SIG-059 | Incrementality measured against a withheld person-level holdout, intention-to-treat, and a lift stated only when the sample supports one | M | M4 | T,M | ☐ |
 
 ### 6.6 Analytics, admin, developer
 | ID | Requirement | Pri | MS | Verify | Status |

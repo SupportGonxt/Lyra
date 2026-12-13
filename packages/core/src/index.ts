@@ -37,6 +37,7 @@ export * from "./signal-coverage-table.js";
 export * from "./suppression.js";
 export * from "./census.js";
 export * from "./signal-holdout.js";
+export * from "./signal-incrementality.js";
 export * from "./orbit-auto-reply.js";
 export * from "./targeting.js";
 export * from "./lookalike.js";

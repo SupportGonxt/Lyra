@@ -58,6 +58,26 @@ Reviewer · SIGNAL Module Admin · Developer (pixel/feeds).
   report what has already been sold. Each signal carries the observations it
   was read from and a statement with its basis in it. A move under 2% is
   reported flat; the direction is a description of the past, never a forecast.
+- **Incrementality** (SIG-059, `GET /v1/signal/incrementality/readout`). The
+  one claim a lead-gen business cannot make. A share of the demand pool is held
+  out of outreach, and the readout compares the two arms intention-to-treat —
+  everyone who asked for a quote in the window, split by the assignment
+  function, not by who a message reached. Counting only people the sender chose
+  to contact would compare targeting against targeting and call it lift.
+  Assignment is a hash of tenant salt and customer id: deterministic, never
+  stored, so the exclusion at send time and the readout cannot drift, and a
+  redeploy does not reshuffle the control group. The study is **off unless a
+  tenant configures `holdoutBps`** — silently withholding a tenth of every
+  audience is a change the sender could not distinguish from a delivery bug —
+  and is capped at half, because a majority-control study measures the absence
+  of the product. A verdict is stated only at 200 eligible per arm (a
+  disclosure floor, not a model parameter) and only when a two-proportion
+  z-test clears 1.96; below either, the answer is `underpowered` with
+  `neededPerArm`, never "no effect". Harm is reported as `lift_reversed`: an
+  outreach programme that suppresses conversion is a finding to act on, not an
+  embarrassment to round away. Scope is owned outreach only — paid media is not
+  yet withheld, so a holdout member may still see an ad and the lift understates
+  the whole-marketing effect.
 - Marketing at three scales (ADR-0091). **Prospects** are identified people
   other modules reported, by event: a lapsed comparison (`quote_expired`), a
   renewal at churn risk (`churn_risk`, left to ORBIT's journeys), a customer
