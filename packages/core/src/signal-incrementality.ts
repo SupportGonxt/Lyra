@@ -148,8 +148,9 @@ export interface IncrementalityReadout {
   /** Eligible people per arm still needed, when `underpowered`. */
   readonly neededPerArm: number | null;
   /**
-   * What the figure covers. Owned outreach only: paid media is not yet withheld, so a person in
-   * the holdout may still have seen an ad, and the lift understates the whole-marketing effect.
+   * What the figure covers. Owned outreach only. Ad targeting happens on the platforms, and this
+   * platform has no custom-audience sync to withhold from, so a holdout member may still have
+   * seen an ad: the lift understates the whole-marketing effect rather than measuring it.
    */
   readonly scope: "owned_outreach";
 }

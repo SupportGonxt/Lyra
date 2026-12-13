@@ -58,6 +58,20 @@ Reviewer · SIGNAL Module Admin · Developer (pixel/feeds).
   report what has already been sold. Each signal carries the observations it
   was read from and a statement with its basis in it. A move under 2% is
   reported flat; the direction is a description of the past, never a forecast.
+- **Coverage table** (SIG-060, `POST /v1/signal/creatives/coverage-table`). The
+  one creative the simulated panel rewarded for honesty: the same disclosure read
+  early and structurally beat it in a footnote, which objectors read as
+  concealment. It is a compliance artefact, so refusal is all-or-nothing — a row
+  with no clause, schedule or publication behind it refuses the whole table
+  (422, unsourced rows named) rather than rendering the sourced rows and
+  silently dropping the rest, because a table that loses one row shows a policy
+  narrower or wider than the wording and nobody downstream can tell which row
+  went missing. Exclusions are listed as prominently as inclusions; a table of
+  only what is covered is a half-truth even when every row is true. Arabic and
+  English are rendered natively (`ما تشمله الوثيقة` / `What is covered`), never
+  translated. This renderer existed and was tested in both locales with no
+  caller able to reach it — the fourth item in this module found built,
+  documented and unreachable.
 - **Incrementality** (SIG-059, `GET /v1/signal/incrementality/readout`). The
   one claim a lead-gen business cannot make. A share of the demand pool is held
   out of outreach, and the readout compares the two arms intention-to-treat —
@@ -75,9 +89,9 @@ Reviewer · SIGNAL Module Admin · Developer (pixel/feeds).
   z-test clears 1.96; below either, the answer is `underpowered` with
   `neededPerArm`, never "no effect". Harm is reported as `lift_reversed`: an
   outreach programme that suppresses conversion is a finding to act on, not an
-  embarrassment to round away. Scope is owned outreach only — paid media is not
-  yet withheld, so a holdout member may still see an ad and the lift understates
-  the whole-marketing effect.
+  embarrassment to round away. Scope is owned outreach only: there is no
+  custom-audience sync to withhold from, so a holdout member may still see an ad
+  and the lift understates the whole-marketing effect rather than measuring it.
 - Marketing at three scales (ADR-0091). **Prospects** are identified people
   other modules reported, by event: a lapsed comparison (`quote_expired`), a
   renewal at churn risk (`churn_risk`, left to ORBIT's journeys), a customer

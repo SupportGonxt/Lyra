@@ -5,7 +5,7 @@ import { pullAdSpend, spendPullWindow, SPEND_PULL_MAX_DAYS } from "../engines/si
 import { exportConversions, listConversionExports } from "../engines/signal-conversions.js";
 import { Hono, type Context } from "hono";
 import { and, eq, inArray, isNull } from "drizzle-orm";
-import { require_, audit, badRequest, emit, gate, holdoutReadout, notFound, withIdempotency, LOOKALIKE_MAX_SIZE, type Ctx } from "@lyra/core";
+import { require_, audit, badRequest, emit, gate, holdoutReadout, notFound, withIdempotency, LOOKALIKE_MAX_SIZE, coverageTable, AppError, type Ctx } from "@lyra/core";
 import { schema, DesignJson, PolicyJson, toJson, parseJson } from "@lyra/db";
 import { z } from "zod";
 import { body, csvBody, listParams, parse } from "../http.js";
@@ -39,9 +39,12 @@ export const signalRoutes = new Hono<App>();
 
 const ctxOf = (c: { get(k: "ctx"): Ctx }): Ctx => c.get("ctx");
 
-const GenerateBody = z.object({
+export const GenerateBody = z.object({
   campaignId: z.string().optional(),
-  kind: z.enum(["ad", "lp", "email", "social", "video_script"]),
+  // `paid_social` was in the engine's kind union with its own guidance — told to read as an
+  // advert, never as a customer's personal recommendation — and the request schema never
+  // accepted it, so the one kind the simulated panel asked for was the one nobody could ask for.
+  kind: z.enum(["ad", "lp", "email", "social", "paid_social", "video_script"]),
   brief: z.string().min(1).max(4_000),
   variantGroup: z.string().optional(),
   /** ADR-0108: the product line whose mandatory disclosure every variant carries. */
@@ -452,6 +455,52 @@ signalRoutes.get("/experiments/:id/readout", async (c) => {
   const ctx = c.get("ctx");
   require_(ctx.actor, "signal:experiments:read", { tenantId: ctx.tenantId, module: "signal" });
   return c.json(await experimentReadout(ctx, c.req.param("id")));
+});
+
+const CoverageBody = z.object({
+  productLine: z.string().min(1).max(64),
+  locale: z.enum(["en", "ar"]).optional(),
+  caption: z.string().max(200).optional(),
+  // `source` deliberately allows "": an unsourced row is a domain refusal that names the row,
+  // not a schema 400 that tells the caller nothing about which claim it sent without evidence.
+  rows: z
+    .array(
+      z.object({
+        label: z.string().min(1).max(80),
+        included: z.boolean(),
+        source: z.string().max(200)
+      })
+    )
+    .min(1)
+    .max(60)
+});
+
+// docs/17 SIG-060, docs/modules/signal.md §4.1 — and the reason it needed a route at all: the
+// renderer existed, was tested for English and Arabic, and no caller could reach it. Refusal is a
+// 422 carrying the unsourced labels, so nothing can store a table whose claim has no clause
+// behind it.
+signalRoutes.post("/creatives/coverage-table", async (c) => {
+  const ctx = ctxOf(c);
+  require_(ctx.actor, "signal:creatives:generate", { tenantId: ctx.tenantId, module: "signal" });
+  const input = await body(c, CoverageBody);
+  const result = coverageTable({
+    productLine: input.productLine,
+    locale: input.locale ?? "en",
+    rows: input.rows,
+    ...(input.caption === undefined ? {} : { caption: input.caption })
+  });
+  if (!result.ok) {
+    throw new AppError(422, "coverage_table_refused", "The coverage table cannot be rendered", undefined, {
+      unsourced: result.unsourced,
+      detail: "every row needs the clause, schedule or publication it was read from"
+    });
+  }
+  await audit(ctx, {
+    action: "signal.coverage_table.render",
+    subjectRef: `product-line:${input.productLine}`,
+    after: { rows: input.rows.length, locale: input.locale ?? "en" }
+  });
+  return c.json(result);
 });
 
 signalRoutes.get("/creatives/:id/image", async (c) => {

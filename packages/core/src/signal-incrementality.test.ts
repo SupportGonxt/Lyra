@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { Ctx } from "./context.js";
 import {
   RECOMMENDED_HOLDOUT_BPS,
   MAX_HOLDOUT_BPS,
@@ -147,7 +148,7 @@ describe("incrementalityFor", () => {
 
     const now = 1_700_000_000_000;
     const ctx = {
-      db: drizzle(client) as never,
+      db: drizzle(client),
       tenantId: "t_1",
       actor: { kind: "system", id: "scheduler", tenantId: "t_1", grants: [] },
       requestId: "req_1",
@@ -155,7 +156,7 @@ describe("incrementalityFor", () => {
       locale: "en",
       policy: { autonomyDefault: "suggest", autoApprove: [] } as never,
       entitlements: {} as never
-    };
+    } as unknown as Ctx;
 
     // Four hundred in-window requests, half converted, plus two rows the study must ignore: one
     // before the window and one belonging to another tenant.
@@ -199,7 +200,7 @@ describe("incrementalityFor", () => {
       updatedAt: now - 1000
     } as never);
 
-    const readout = await incrementalityFor(ctx as never, now - 86_400_000, now + 1, 1000);
+    const readout = await incrementalityFor(ctx, now - 86_400_000, now + 1, 1000);
     expect(readout.treated.eligible + readout.holdout.eligible).toBe(400);
     // The split is the assignment function's, so the totals have to match it exactly.
     const held = Array.from({ length: 400 }, (_, i) => `cus_${i}`).filter((id) =>

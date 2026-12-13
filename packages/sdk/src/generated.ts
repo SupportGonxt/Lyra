@@ -3383,6 +3383,7 @@ export interface Operations {
   "GET /v1/signal/creative-publishes/{id}": Op<{ id: string }, never, never, SignalCreativePublishes>;
   "GET /v1/signal/creatives": Op<never, { limit?: number; cursor?: string; q?: string; sort?: string }, never, Page<SignalCreatives>>;
   "POST /v1/signal/creatives": Op<never, never, SignalCreatives, SignalCreatives>;
+  "POST /v1/signal/creatives/coverage-table": Op<never, never, Record<string, unknown>, Record<string, unknown>>;
   "POST /v1/signal/creatives/generate": Op<never, never, Record<string, unknown>, Record<string, unknown>>;
   "POST /v1/signal/creatives/image": Op<never, never, Record<string, unknown>, Record<string, unknown>>;
   "GET /v1/signal/creatives/{id}": Op<{ id: string }, never, never, SignalCreatives>;
@@ -4270,6 +4271,7 @@ export const OPERATIONS: Record<OperationId, OperationMeta> = {
   "GET /v1/signal/creative-publishes/{id}": { tag: "signal", summary: "Fetch one creative publishe", permission: "signal:creatives:read", public: false },
   "GET /v1/signal/creatives": { tag: "signal", summary: "List creatives", permission: "signal:creatives:read", public: false },
   "POST /v1/signal/creatives": { tag: "signal", summary: "Create a creative", permission: "signal:creatives:generate", public: false },
+  "POST /v1/signal/creatives/coverage-table": { tag: "signal", summary: "Render a coverage table from approved rows, listing exclusions as prominently as inclusions; a row without a clause or schedule is refused with the row named (docs/17 §SIG-060)", permission: "signal:creatives:generate", public: false },
   "POST /v1/signal/creatives/generate": { tag: "signal", summary: "Generate ad-copy variants from a brief, compliance-checked and audited per locale", permission: "signal:creatives:generate", public: false },
   "POST /v1/signal/creatives/image": { tag: "signal", summary: "Generate a hero/post image from a prompt (ADR-0060); stores bytes to R2 and returns a data URL for immediate preview", permission: "signal:creatives:generate", public: false },
   "GET /v1/signal/creatives/{id}": { tag: "signal", summary: "Fetch one creative", permission: "signal:creatives:read", public: false },
