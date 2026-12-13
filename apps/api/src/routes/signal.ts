@@ -18,6 +18,8 @@ import { creativeContextFor, planAudience, planCampaign } from "../engines/signa
 import { runBudgetAutopilot } from "../engines/signal-autopilot.js";
 import { acquisitionCostRange, funnelByCampaign } from "../engines/signal-attribution.js";
 import { experimentReadout } from "../engines/signal-experiment.js";
+import { forwardDemand } from "../engines/signal-forward-demand.js";
+import { segmentValue } from "../engines/signal-segment-value.js";
 import { publishCreative } from "../engines/signal-publish.js";
 import { aeoAssistants, aeoWeeks, latestCitations, openerFor as aeoOpener } from "../engines/signal-aeo-monitor.js";
 import { gatherNext, suggestNext } from "../engines/signal-next.js";
@@ -401,6 +403,36 @@ signalRoutes.get("/aeo/trend", async (c) => {
   const asked = Number(c.req.query("weeks") ?? 8);
   const weeks = Number.isInteger(asked) && asked >= 1 && asked <= 52 ? asked : 8;
   return c.json({ weeks: await aeoWeeks(ctx, weeks), latest: await latestCitations(ctx, 20) });
+});
+
+const GRAINS = ["day", "week", "month"] as const;
+
+// docs/17 SIG-036. **Demand direction before demand has happened**, from leading metrics —
+// search interest, quote-start rate, page intent — rather than from binds, which only report
+// what has already been sold.
+//
+// The engine returns each signal with its own trend and states a direction, never a number to
+// plan against: a leading indicator moves first and the size of its move is not a forecast. That
+// discipline lives in the engine; the route must not add a projection on top of it.
+signalRoutes.get("/demand/forward", async (c) => {
+  const ctx = ctxOf(c);
+  require_(ctx.actor, "signal:campaigns:read", { tenantId: ctx.tenantId, module: "signal" });
+  const asked = Number(c.req.query("periods") ?? 6);
+  const periods = Number.isInteger(asked) && asked >= 2 && asked <= 36 ? asked : 6;
+  const grain = GRAINS.find((g) => g === c.req.query("grain")) ?? "month";
+  return c.json(await forwardDemand(ctx, { periods, grain }));
+});
+
+// docs/17 SIG-037. **Which segment is worth the next dirham**, ranked by expected value rather
+// than by volume or by conversion rate alone. EV needs a cost per request, which the caller may
+// supply as `cac`; without it the ranking reports `evRanked: false` instead of assuming zero
+// cost, because a free-seeming segment always wins and the answer would be an artefact.
+signalRoutes.get("/segments/value", async (c) => {
+  const ctx = ctxOf(c);
+  require_(ctx.actor, "signal:spend:read", { tenantId: ctx.tenantId, module: "signal" });
+  const asked = Number(c.req.query("days") ?? 90);
+  const days = Number.isInteger(asked) && asked >= 1 && asked <= 730 ? asked : 90;
+  return c.json(await segmentValue(ctx, { days }));
 });
 
 signalRoutes.get("/experiments/:id/readout", async (c) => {

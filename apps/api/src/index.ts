@@ -35,6 +35,7 @@ import { notifyUrgentWatch, runWatch } from "./engines/scout-watch.js";
 import { gatherSentinelInput, runAletheiaSentinel } from "./engines/aletheia-sentinel.js";
 import { nightlyBriefing } from "./engines/narrator.js";
 import { expireQuoteRequests } from "./engines/dist-quote-expiry.js";
+import { expireOffers } from "./engines/nbo.js";
 import { sweepRetention } from "./engines/compliance-retention.js";
 import { COOKIE, allTenants, authRoutes, ctxFor, db, pruneSessions, scheduledConfig } from "./auth.js";
 import { mountAll } from "./crud.js";
@@ -326,6 +327,9 @@ export default {
             // A comparison past its validity lapses and says so; SIGNAL hears it
             // as a prospect (ADR-0091) on the next drain.
             if (on("dist")) await expireQuoteRequests(ctx);
+            // Offers past their TTL stop counting against the per-request cap. Its own doc
+            // called it "cron sweep" while nothing called it at all, so the cap only ever grew.
+            if (on("dist")) await expireOffers(ctx);
             await runDueSchedules(ctx, env.FILES, env.BROWSER);
             // A delegation that has run out must stop showing as active, or every
             // admin screen lies about who currently holds the authority to approve.

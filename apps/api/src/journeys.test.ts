@@ -1974,3 +1974,29 @@ describe("J-C8 the book covers every line the client sells", () => {
     }
   });
 });
+
+/* ------------------------------------------------------------------ J-M5 */
+
+describe("J-M5 demand direction and segment value", () => {
+  it("reports where demand is heading, as a direction and not a forecast", async () => {
+    const body = ok(await call("signal.lead", "GET", "/v1/signal/demand/forward?periods=6"), 200);
+    expect(Array.isArray(body.signals)).toBe(true);
+    expect(Array.isArray(body.window)).toBe(true);
+    // The engine refuses to project; the route must not add a projection on top of it.
+    expect(JSON.stringify(body)).not.toMatch(/forecast|projection/i);
+  });
+
+  it("ranks segments by expected value, and admits when it has no cost to rank with", async () => {
+    const body = ok(await call("signal.lead", "GET", "/v1/signal/segments/value?days=90"), 200);
+    expect(Array.isArray(body.segments)).toBe(true);
+    expect(typeof body.evRanked).toBe("boolean");
+    // No CAC configured means no EV ranking — not a ranking that assumes zero cost, which would
+    // hand the answer to whichever segment looks free.
+    if (!body.evRanked) {
+      for (const s of body.segments as { evPerRequestMinor: unknown; incomplete: string[] }[]) {
+        expect(s.evPerRequestMinor).toBeNull();
+        expect(s.incomplete).toContain("no_cac");
+      }
+    }
+  });
+});

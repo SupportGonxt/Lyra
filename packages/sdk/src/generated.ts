@@ -3356,6 +3356,8 @@ export interface Operations {
   "GET /v1/signal/attribution/range": Op<never, never, never, Record<string, unknown>>;
   "GET /v1/signal/audiences": Op<never, { limit?: number; cursor?: string; q?: string; sort?: string }, never, Page<SignalAudiences>>;
   "POST /v1/signal/audiences": Op<never, never, SignalAudiences, SignalAudiences>;
+  "POST /v1/signal/audiences/overlap": Op<never, never, Record<string, unknown>, Record<string, unknown>>;
+  "POST /v1/signal/audiences/reach": Op<never, never, Record<string, unknown>, Record<string, unknown>>;
   "POST /v1/signal/audiences/suggest": Op<never, never, Record<string, unknown>, Record<string, unknown>>;
   "GET /v1/signal/audiences/{id}": Op<{ id: string }, never, never, SignalAudiences>;
   "PATCH /v1/signal/audiences/{id}": Op<{ id: string }, never, SignalAudiences, SignalAudiences>;
@@ -3388,6 +3390,7 @@ export interface Operations {
   "PUT /v1/signal/creatives/{id}/design": Op<{ id: string }, never, Record<string, unknown>, Record<string, unknown>>;
   "GET /v1/signal/creatives/{id}/image": Op<{ id: string }, never, never, Record<string, unknown>>;
   "POST /v1/signal/creatives/{id}/publish": Op<{ id: string }, never, Record<string, unknown>, Record<string, unknown>>;
+  "GET /v1/signal/demand/forward": Op<never, never, never, Record<string, unknown>>;
   "POST /v1/signal/demo/spend-tick": Op<never, never, never, Record<string, unknown>>;
   "GET /v1/signal/experiments/{id}/readout": Op<{ id: string }, never, never, Record<string, unknown>>;
   "GET /v1/signal/holdout/readout": Op<never, never, never, Record<string, unknown>>;
@@ -3400,6 +3403,7 @@ export interface Operations {
   "GET /v1/signal/responses": Op<never, { limit?: number; cursor?: string; q?: string; sort?: string }, never, Page<SignalResponses>>;
   "GET /v1/signal/responses/rollup": Op<never, never, never, Record<string, unknown>>;
   "GET /v1/signal/responses/{id}": Op<{ id: string }, never, never, SignalResponses>;
+  "GET /v1/signal/segments/value": Op<never, never, never, Record<string, unknown>>;
   "GET /v1/signal/signal-experiments": Op<never, { limit?: number; cursor?: string; q?: string; sort?: string }, never, Page<SignalSignalExperiments>>;
   "POST /v1/signal/signal-experiments": Op<never, never, SignalSignalExperiments, SignalSignalExperiments>;
   "GET /v1/signal/signal-experiments/{id}": Op<{ id: string }, never, never, SignalSignalExperiments>;
@@ -4238,6 +4242,8 @@ export const OPERATIONS: Record<OperationId, OperationMeta> = {
   "GET /v1/signal/attribution/range": { tag: "signal", summary: "Cost per acquisition as a range, never a bare point (docs/17 SIG-057, ADR-0109): ?since&until (epoch ms, default the last 30 days)&channel&currency. range {low, point, high, method, methodKey, confidence, conversions, countInterval} — Garwood exact Poisson 95% interval on attributed binds, widened for one channel to the envelope of every single-credit model; high is null when some model credits nothing; range is null when nothing bound", permission: "signal:attribution:read", public: false },
   "GET /v1/signal/audiences": { tag: "signal", summary: "List audiences", permission: "signal:audiences:read", public: false },
   "POST /v1/signal/audiences": { tag: "signal", summary: "Create a audience", permission: "signal:audiences:create", public: false },
+  "POST /v1/signal/audiences/overlap": { tag: "signal", summary: "Measure how much two selections share, so a plan does not buy the same people twice — the intersection, both differences and the union (docs/17 §SIG-028)", permission: "signal:audiences:estimate", public: false },
+  "POST /v1/signal/audiences/reach": { tag: "signal", summary: "Measure how many customers a selection actually reaches, as an intersection rather than the smallest marginal, with a count under the k-anonymity floor withheld rather than flagged (docs/17 §SIG-028)", permission: "signal:audiences:estimate", public: false },
   "POST /v1/signal/audiences/suggest": { tag: "signal", summary: "Propose a targetable audience for a subject from k-anonymous attribute counts, with the reason each band was chosen (docs/17 §SIG-025; protected attributes excluded per §SIG-034)", permission: "signal:audiences:estimate", public: false },
   "GET /v1/signal/audiences/{id}": { tag: "signal", summary: "Fetch one audience", permission: "signal:audiences:read", public: false },
   "PATCH /v1/signal/audiences/{id}": { tag: "signal", summary: "Update a audience", permission: "signal:audiences:create", public: false },
@@ -4270,6 +4276,7 @@ export const OPERATIONS: Record<OperationId, OperationMeta> = {
   "PUT /v1/signal/creatives/{id}/design": { tag: "signal", summary: "Save a creative's studio layout and canvas edits (DesignJson). Not a publish: no approval, audited", permission: "signal:creatives:generate", public: false },
   "GET /v1/signal/creatives/{id}/image": { tag: "signal", summary: "Re-stream a previously generated creative image's bytes", permission: "signal:creatives:read", public: false },
   "POST /v1/signal/creatives/{id}/publish": { tag: "signal", summary: "Place a cleared creative on the connected ad platforms (Meta, Google) as PAUSED ads; idempotent per (creative, provider) and 202 when the signal.creative_publish approval queues it", permission: "signal:creatives:approve", public: false },
+  "GET /v1/signal/demand/forward": { tag: "signal", summary: "Report where demand is heading from leading indicators, as a direction rather than a forecast (docs/17 §SIG-036)", permission: "signal:campaigns:read", public: false },
   "POST /v1/signal/demo/spend-tick": { tag: "signal", summary: "Insert a spend row per channel per live campaign, keyed off the simulated clock (non-production only)", permission: "signal:autopilot:run", public: false },
   "GET /v1/signal/experiments/{id}/readout": { tag: "signal", summary: "Where an experiment stands: per-arm samples and rates from attribution touches, probability to beat control, verdict (docs/30 SIGNAL 4)", permission: "signal:experiments:read", public: false },
   "GET /v1/signal/holdout/readout": { tag: "signal", summary: "Autopilot uplift against the frozen-budget holdout (docs/17 SIG-046, ADR-0110): spend, attributed binds and CAC for the acted-on and holdout campaigns over ?since&until (epoch ms, default the trailing 30 days), and upliftBps — null unless status is ok (no_holdout, no_conversions and no_spend say why)", permission: "signal:attribution:read", public: false },
@@ -4282,6 +4289,7 @@ export const OPERATIONS: Record<OperationId, OperationMeta> = {
   "GET /v1/signal/responses": { tag: "signal", summary: "List responses", permission: "signal:campaigns:read", public: false },
   "GET /v1/signal/responses/rollup": { tag: "signal", summary: "Responses to outreach (delivered, read, replied, lead, bind, opted out) counted per campaign, audience or person: ?level=campaign|audience|customer&since=", permission: "signal:campaigns:read", public: false },
   "GET /v1/signal/responses/{id}": { tag: "signal", summary: "Fetch one respons", permission: "signal:campaigns:read", public: false },
+  "GET /v1/signal/segments/value": { tag: "signal", summary: "Rank segments by expected value rather than volume, and say so when no cost per request is configured (docs/17 §SIG-037)", permission: "signal:spend:read", public: false },
   "GET /v1/signal/signal-experiments": { tag: "signal", summary: "List signal-experiments", permission: "signal:experiments:read", public: false },
   "POST /v1/signal/signal-experiments": { tag: "signal", summary: "Create a signal experiment", permission: "signal:experiments:create", public: false },
   "GET /v1/signal/signal-experiments/{id}": { tag: "signal", summary: "Fetch one signal experiment", permission: "signal:experiments:read", public: false },
