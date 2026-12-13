@@ -139,6 +139,7 @@ export const signal: WorkspaceSpec = {
       lp: "Landing page",
       email: "Email",
       social: "Social",
+      paid_social: "Paid social ad",
       video_script: "Video script",
       pending: "Pending",
       passed: "Passed",
@@ -284,6 +285,7 @@ export const signal: WorkspaceSpec = {
       lp: "صفحة هبوط",
       email: "بريد إلكتروني",
       social: "تواصل اجتماعي",
+      paid_social: "إعلان مدفوع على التواصل",
       video_script: "نص فيديو",
       pending: "قيد الفحص",
       passed: "مطابقة",
@@ -426,7 +428,7 @@ export const signal: WorkspaceSpec = {
       create: "signal:creatives:generate",
       update: "signal:creatives:approve",
       filters: [
-        { name: "kind", options: ["ad", "lp", "email", "social", "video_script"] },
+        { name: "kind", options: ["ad", "lp", "email", "social", "paid_social", "video_script"] },
         { name: "complianceStatus", options: ["pending", "passed", "flagged", "blocked"] }
       ],
       columns: [
@@ -448,7 +450,7 @@ export const signal: WorkspaceSpec = {
           name: "kind",
           type: "select",
           required: true,
-          options: ["ad", "lp", "email", "social", "video_script"]
+          options: ["ad", "lp", "email", "social", "paid_social", "video_script"]
         },
         { name: "contentRef", type: "text", required: true },
         { name: "campaignId", type: "text" },
