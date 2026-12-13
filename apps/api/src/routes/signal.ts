@@ -20,6 +20,7 @@ import { acquisitionCostRange, funnelByCampaign } from "../engines/signal-attrib
 import { experimentReadout } from "../engines/signal-experiment.js";
 import { forwardDemand } from "../engines/signal-forward-demand.js";
 import { segmentValue } from "../engines/signal-segment-value.js";
+import { latentDemand } from "../engines/signal-latent-demand.js";
 import { incrementalityFor, holdoutBpsConfigured } from "@lyra/core";
 import { publishCreative } from "../engines/signal-publish.js";
 import { aeoAssistants, aeoWeeks, latestCitations, openerFor as aeoOpener } from "../engines/signal-aeo-monitor.js";
@@ -431,6 +432,20 @@ signalRoutes.get("/demand/forward", async (c) => {
 // than by volume or by conversion rate alone. EV needs a cost per request, which the caller may
 // supply as `cac`; without it the ranking reports `evRanked: false` instead of assuming zero
 // cost, because a free-seeming segment always wins and the answer would be an artefact.
+// docs/17 SIG-061, SIGNAL-MARKETING-INTELLIGENCE-SPEC §2.2 item 2. The engine and its tests
+// existed with no route, so "demand we could not price" was measurable and unaskable.
+signalRoutes.get("/demand/latent", async (c) => {
+  const ctx = ctxOf(c);
+  require_(ctx.actor, "signal:spend:read", { tenantId: ctx.tenantId, module: "signal" });
+  const asked = Number(c.req.query("days") ?? 90);
+  const days = Number.isInteger(asked) && asked >= 1 && asked <= 730 ? asked : 90;
+  const rawFloor = Number(c.req.query("floor"));
+  // The engine raises any floor below the platform floor back to it; passing NaN through would
+  // be a caller typo silently becoming "default", so it is forwarded only when it is a number.
+  const opts = { days, ...(Number.isFinite(rawFloor) ? { floor: rawFloor } : {}) };
+  return c.json(await latentDemand(ctx, opts));
+});
+
 signalRoutes.get("/segments/value", async (c) => {
   const ctx = ctxOf(c);
   require_(ctx.actor, "signal:spend:read", { tenantId: ctx.tenantId, module: "signal" });

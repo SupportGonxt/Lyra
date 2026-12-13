@@ -58,6 +58,13 @@ Reviewer · SIGNAL Module Admin · Developer (pixel/feeds).
   report what has already been sold. Each signal carries the observations it
   was read from and a statement with its basis in it. A move under 2% is
   reported flat; the direction is a description of the past, never a forecast.
+- **Latent demand** (SIG-061, `GET /v1/signal/demand/latent`). The quotes the
+  panel would not price — a request every provider declined, referred or timed
+  out is a product-market gap rather than a funnel problem, and only this view
+  separates them. Cells are `(product, channel)` and sit above the k-anonymity
+  floor; each carries the providers' own decline wording, so "we don't write
+  that risk" is distinguishable from "the integration broke". A caller may raise
+  the floor, never lower it.
 - **Coverage table** (SIG-060, `POST /v1/signal/creatives/coverage-table`). The
   one creative the simulated panel rewarded for honesty: the same disclosure read
   early and structurally beat it in a footnote, which objectors read as

@@ -3392,6 +3392,7 @@ export interface Operations {
   "GET /v1/signal/creatives/{id}/image": Op<{ id: string }, never, never, Record<string, unknown>>;
   "POST /v1/signal/creatives/{id}/publish": Op<{ id: string }, never, Record<string, unknown>, Record<string, unknown>>;
   "GET /v1/signal/demand/forward": Op<never, never, never, Record<string, unknown>>;
+  "GET /v1/signal/demand/latent": Op<never, never, never, Record<string, unknown>>;
   "POST /v1/signal/demo/spend-tick": Op<never, never, never, Record<string, unknown>>;
   "GET /v1/signal/experiments/{id}/readout": Op<{ id: string }, never, never, Record<string, unknown>>;
   "GET /v1/signal/holdout/readout": Op<never, never, never, Record<string, unknown>>;
@@ -4280,6 +4281,7 @@ export const OPERATIONS: Record<OperationId, OperationMeta> = {
   "GET /v1/signal/creatives/{id}/image": { tag: "signal", summary: "Re-stream a previously generated creative image's bytes", permission: "signal:creatives:read", public: false },
   "POST /v1/signal/creatives/{id}/publish": { tag: "signal", summary: "Place a cleared creative on the connected ad platforms (Meta, Google) as PAUSED ads; idempotent per (creative, provider) and 202 when the signal.creative_publish approval queues it", permission: "signal:creatives:approve", public: false },
   "GET /v1/signal/demand/forward": { tag: "signal", summary: "Report where demand is heading from leading indicators, as a direction rather than a forecast (docs/17 §SIG-036)", permission: "signal:campaigns:read", public: false },
+  "GET /v1/signal/demand/latent": { tag: "signal", summary: "Quotes the panel would not price, by product and channel, each cell above the k-anonymity floor with the providers' own decline reasons (docs/17 §SIG-061)", permission: "signal:spend:read", public: false },
   "POST /v1/signal/demo/spend-tick": { tag: "signal", summary: "Insert a spend row per channel per live campaign, keyed off the simulated clock (non-production only)", permission: "signal:autopilot:run", public: false },
   "GET /v1/signal/experiments/{id}/readout": { tag: "signal", summary: "Where an experiment stands: per-arm samples and rates from attribution touches, probability to beat control, verdict (docs/30 SIGNAL 4)", permission: "signal:experiments:read", public: false },
   "GET /v1/signal/holdout/readout": { tag: "signal", summary: "Autopilot uplift against the frozen-budget holdout (docs/17 SIG-046, ADR-0110): spend, attributed binds and CAC for the acted-on and holdout campaigns over ?since&until (epoch ms, default the trailing 30 days), and upliftBps — null unless status is ok (no_holdout, no_conversions and no_spend say why)", permission: "signal:attribution:read", public: false },

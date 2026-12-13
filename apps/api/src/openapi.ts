@@ -425,6 +425,9 @@ const HAND_WRITTEN: Op[] = [
   // Meta/Google publish half is credential-blocked and out of scope.
   { method: "post", path: "/v1/signal/campaigns/{id}/plan", summary: "Plan a campaign in three ranked options, each with a probability of success and the reasons behind it, suggesting and linking a targeting pool when the campaign has none", permission: "signal:campaigns:update", tag: "signal", requestBody: true },
   { method: "get", path: "/v1/signal/demand/forward", summary: "Report where demand is heading from leading indicators, as a direction rather than a forecast (docs/17 \u00a7SIG-036)", permission: "signal:campaigns:read", tag: "signal" },
+  // SIG-061: the demand the panel would not price. A quote request every provider declined is a
+  // product-market gap, not a funnel problem, and only this view separates the two.
+  { method: "get", path: "/v1/signal/demand/latent", summary: "Quotes the panel would not price, by product and channel, each cell above the k-anonymity floor with the providers' own decline reasons (docs/17 \u00a7SIG-061)", permission: "signal:spend:read", tag: "signal" },
   { method: "get", path: "/v1/signal/segments/value", summary: "Rank segments by expected value rather than volume, and say so when no cost per request is configured (docs/17 \u00a7SIG-037)", permission: "signal:spend:read", tag: "signal" },
   // SIG-059, and the commercial argument it exists to win. Every aggregator reports policies it
   // "generated"; the carrier's objection is that those people would have bought anyway. This is
