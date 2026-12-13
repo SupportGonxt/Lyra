@@ -1,6 +1,7 @@
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, lte, sql } from "drizzle-orm";
 import { id as newId, schema } from "@lyra/db";
 import { PROSPECT_CHURN_FLOOR, type Ctx, type Envelope } from "@lyra/core";
+import { SWEEP_MAX } from "./sweep.js";
 
 // ADR-0091. The identified people SIGNAL has a reason to talk to, filled from
 // other modules' events — never by reading their tables (CLAUDE.md rule 6).
@@ -26,12 +27,39 @@ export const CHURN_PROSPECT_FLOOR = PROSPECT_CHURN_FLOOR;
  * `churn_risk` does not appear here because its score is real input — orbit's own churn model —
  * and is carried through unmodified.
  *
- * Open question, deliberately not decided here: **the prior does not decay.** A quote that
- * expired two years ago still scores 70 and still outranks every fresh lead, because the
- * constant never changes. Giving it a half-life would fix the ranking and would also move who
- * clears the outreach floor, which is a product decision.
+ * The prior **decays**, because the alternative was a claim the evidence cannot carry: with a
+ * constant, a quote that lapsed two years ago scored 70 and outranked every fresh lead, and the
+ * outreach floor read that as present intent. Intent is a decaying thing — a lapsed quote is a
+ * raised hand that gets tired — so the score is the prior halved every 90 days from the fact it
+ * rests on. `decayProspectScores` walks the open rows on the cron tick and rewrites the stored
+ * score, so the column the floor filters on (`gte(score, floor)`) and the column outreach orders
+ * by are both the decayed value rather than a number from the day the prospect appeared.
+ *
+ * Half-life is a judgement, not a measurement, and it is stated as one: 90 days means an expired
+ * quote still carries more than half its weight for a quarter, which is roughly how long a
+ * lapsed motor renewal stays winnable. It is exported so the judgement is visible and can be
+ * re-tuned without archaeology.
  */
 export const PROSPECT_PRIOR = { quote_expired: 70, no_policy: 30 } as const;
+
+export const PROSPECT_PRIOR_HALF_LIFE_DAYS = 90;
+const DAY_MS = 86_400_000;
+
+/**
+ * The prior, decayed to `ageDays` since the fact it rests on.
+ *
+ * Rounded rather than floored, so a prior decays through whole points instead of sticking at a
+ * floor of its own; clamped at 0 because a fact dated in the future is a clock problem, not
+ * extra intent.
+ */
+export function priorScoreAt(reason: (typeof PROSPECT_REASONS)[number], ageDays: number): number {
+  if (reason === "churn_risk") {
+    // Orbit's model score is real input, not a prior. It is never decayed here — see the sweep.
+    return 0;
+  }
+  const base = PROSPECT_PRIOR[reason];
+  return Math.round(base * Math.pow(0.5, Math.max(0, ageDays) / PROSPECT_PRIOR_HALF_LIFE_DAYS));
+}
 
 /** How the score was arrived at, carried into the prospect's evidence so a rank is explainable. */
 export type ProspectScoreBasis = "prior" | "model";
@@ -153,4 +181,56 @@ export async function prospectCounts(ctx: Ctx): Promise<Partial<Record<ProspectR
     .where(and(eq(schema.signalProspects.tenantId, ctx.tenantId), eq(schema.signalProspects.state, "open")))
     .groupBy(schema.signalProspects.reason);
   return Object.fromEntries(rows.map((r) => [r.reason, r.n]));
+}
+
+/**
+ * Age every open prior down to today's value.
+ *
+ * Runs on the cron tick **before** the acquisition sweep, so the ranking that decides who is
+ * contacted is read from decayed scores rather than from the day each prospect first appeared.
+ * Without this the half-life would only ever apply to a prospect being written, and a row is
+ * written once — the score would be full weight forever and the decay would be decoration.
+ *
+ * `churn_risk` is carried through untouched: that score is orbit's own model output with its
+ * own time base, and decaying it here would be this engine inventing a model it does not have.
+ *
+ * Rows visited more recently than a day are skipped, and every visited row has `updatedAt`
+ * bumped whether or not its score moved. That is the property `SWEEP_MAX` demands
+ * (engines/sweep.ts): a cap over rows that remain in the result set after processing starves
+ * everything past the cap forever. Daily granularity is enough — the half-life is 90 days.
+ */
+export async function decayProspectScores(ctx: Ctx): Promise<number> {
+  const stale = await ctx.db
+    .select()
+    .from(schema.signalProspects)
+    .where(
+      and(
+        eq(schema.signalProspects.tenantId, ctx.tenantId),
+        inArray(schema.signalProspects.state, ["open", "contacted"]),
+        lte(schema.signalProspects.updatedAt, ctx.now - DAY_MS)
+      )
+    )
+    .limit(SWEEP_MAX);
+
+  let moved = 0;
+  for (const row of stale) {
+    const evidence = JSON.parse(row.evidenceJson) as Record<string, unknown> & { expiredAt?: unknown };
+    const isPrior = evidence.scoreBasis === "prior" && row.reason !== "churn_risk";
+    // The fact the prior rests on: the expiry for a lapsed quote, the row's own birth for a
+    // customer who simply holds no policy — there is no event to date that one to.
+    const factAt = typeof evidence.expiredAt === "number" ? evidence.expiredAt : row.createdAt;
+    const ageDays = Math.max(0, (ctx.now - factAt) / DAY_MS);
+    const score = isPrior ? priorScoreAt(row.reason as (typeof PROSPECT_REASONS)[number], ageDays) : row.score;
+
+    await ctx.db
+      .update(schema.signalProspects)
+      .set({
+        score,
+        updatedAt: ctx.now,
+        evidenceJson: JSON.stringify({ ...evidence, scoreAgeDays: Math.round(ageDays) })
+      })
+      .where(and(eq(schema.signalProspects.tenantId, ctx.tenantId), eq(schema.signalProspects.id, row.id)));
+    if (score !== row.score) moved++;
+  }
+  return moved;
 }

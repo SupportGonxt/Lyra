@@ -25,6 +25,7 @@ import { runBudgetAutopilot } from "./engines/signal-autopilot.js";
 import { runSpendWatch } from "./engines/signal-watch.js";
 import { pullAdSpend, spendPullWindow } from "./engines/signal-ad-platforms.js";
 import { exportConversions } from "./engines/signal-conversions.js";
+import { decayProspectScores } from "./engines/signal-prospects.js";
 import { runAcquisitionSweep } from "./engines/signal-outreach.js";
 import { openerFor as aeoOpener, sampleAeoCitations } from "./engines/signal-aeo-monitor.js";
 import { sweepQaScores } from "./engines/orbit-qa.js";
@@ -318,6 +319,9 @@ export default {
             // consent gate → approval gate → send → lead touch. Quiet hours
             // and the weekly frequency cap are enforced inside the sweep; the
             // tick is just the clock that runs it.
+            // ADR-0091: age the hand-set priors before the sweep ranks on them. A prior that
+            // never decays says a two-year-old lapsed quote is present intent.
+            if (on("signal")) await decayProspectScores(ctx);
             if (on("signal")) await runAcquisitionSweep(ctx, gatewayFor(env), { env });
             // A comparison past its validity lapses and says so; SIGNAL hears it
             // as a prospect (ADR-0091) on the next drain.

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { PolicyJson, EntitlementsJson, schema } from "@lyra/db";
 import { permissionsForRole, type Ctx, type Envelope } from "@lyra/core";
-import { CHURN_PROSPECT_FLOOR, onProspectSignal, prospectCounts } from "./signal-prospects.js";
+import { CHURN_PROSPECT_FLOOR, decayProspectScores, onProspectSignal, priorScoreAt, prospectCounts } from "./signal-prospects.js";
 import { onResponseSignal, responseRollup } from "./signal-responses.js";
 import { Hono } from "hono";
 import { onError } from "../mw.js";
@@ -210,5 +210,62 @@ describe("GET /responses/rollup", () => {
     expect((await call(["signal:campaigns:read"], "?level=customer")).body.data).toEqual([{ key: "cus_1", counts: { lead: 1 } }]);
     expect((await call([], "?level=campaign")).status).toBe(403);
     expect((await call(["signal:campaigns:read"], "?level=planet")).status).toBe(400);
+  });
+});
+
+// ADR-0091, the decay. The prior is a judgement, and a judgement about present intent that
+// never ages is a claim the evidence cannot carry: with a constant, a quote that lapsed two
+// years ago scored 70 and outranked every fresh lead, and the outreach floor read that as
+// intent today.
+describe("a prior decays", () => {
+  const DAY = 86_400_000;
+
+  it("halves every 90 days and clamps at full weight for a fact dated in the future", () => {
+    expect(priorScoreAt("quote_expired", 0)).toBe(70);
+    expect(priorScoreAt("quote_expired", 90)).toBe(35);
+    expect(priorScoreAt("quote_expired", 180)).toBe(18); // 17.5, rounded
+    expect(priorScoreAt("no_policy", 90)).toBe(15);
+    // A clock problem, not extra intent.
+    expect(priorScoreAt("quote_expired", -30)).toBe(70);
+  });
+
+  it("never returns a prior for churn risk, whose score is orbit's model", () => {
+    expect(priorScoreAt("churn_risk", 0)).toBe(0);
+  });
+
+  it("ages an open quote_expired prospect to its decayed score on the sweep", async () => {
+    await onProspectSignal(ctx, event("dist.quote.expired", { quoteRequestId: "qr_old", customerId: "cus_1", productId: "p" }));
+    // Rewrite the row as if the quote had lapsed 180 days ago and nothing had touched it since.
+    const expiredAt = NOW - 180 * DAY;
+    await ctx.db
+      .update(schema.signalProspects)
+      .set({ evidenceJson: JSON.stringify({ productId: "p", expiredAt, scoreBasis: "prior", scorePrior: 70 }), updatedAt: NOW - 181 * DAY })
+      .where(eq(schema.signalProspects.customerId, "cus_1"));
+
+    expect(await decayProspectScores(ctx)).toBe(1);
+
+    const [p] = await prospects();
+    expect(p!.score).toBe(18);
+    expect(JSON.parse(p!.evidenceJson)).toMatchObject({ scoreAgeDays: 180 });
+  });
+
+  it("leaves a model score alone: decaying orbit's churn model would be inventing one", async () => {
+    await onProspectSignal(ctx, event("orbit.renewal.due", { customerId: "cus_2", policyRef: "pol_1", churnScore: 80 }));
+    await ctx.db
+      .update(schema.signalProspects)
+      .set({ updatedAt: NOW - 181 * DAY })
+      .where(eq(schema.signalProspects.customerId, "cus_2"));
+
+    expect(await decayProspectScores(ctx)).toBe(0);
+    const [p] = await prospects();
+    expect(p!.score).toBe(80);
+  });
+
+  it("does not revisit a row it touched today", async () => {
+    await onProspectSignal(ctx, event("dist.quote.expired", { quoteRequestId: "qr_1", customerId: "cus_3", productId: "p" }));
+    // Fresh: `updatedAt` is NOW, well inside the one-day gate, so the sweep takes nothing.
+    expect(await decayProspectScores(ctx)).toBe(0);
+    const [p] = await prospects();
+    expect(p!.score).toBe(70);
   });
 });
