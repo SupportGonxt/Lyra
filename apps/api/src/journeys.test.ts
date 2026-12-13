@@ -2000,3 +2000,90 @@ describe("J-M5 demand direction and segment value", () => {
     }
   });
 });
+
+/* ------------------------------------------------------------------ J-M6 */
+
+describe("J-M6 the gates fire on the surfaces that claim things", () => {
+  it("refuses a coverage table whose claim has no clause behind it", async () => {
+    // The acceptance test for intelligence: name the evidence, name the check, show the check
+    // firing on a wrong answer. A coverage value is a claim about what a policy pays for, so a
+    // row with no source must not reach a customer — and the refusal names the row.
+    const res = await call("signal.lead", "POST", "/v1/signal/creatives/coverage-table", {
+      productLine: "motor",
+      rows: [
+        { label: "Own damage", included: true, source: "Policy wording 2026 §3.2" },
+        { label: "GCC cover", included: true, source: "" }
+      ]
+    });
+    expect(res.status).toBe(422);
+    expect(JSON.stringify(res.body)).toContain("GCC cover");
+  });
+
+  it("renders the same table once every row has a source, exclusions included", async () => {
+    const body = ok(
+      await call("signal.lead", "POST", "/v1/signal/creatives/coverage-table", {
+        productLine: "motor",
+        rows: [
+          { label: "Own damage", included: true, source: "Policy wording 2026 §3.2" },
+          { label: "Agency repair", included: false, source: "Policy wording 2026 §4.1" }
+        ]
+      }),
+      200
+    );
+    expect(body.ok).toBe(true);
+    // An exclusion is listed as prominently as an inclusion; a table of only what is covered is
+    // a half-truth even when every row is true.
+    expect(body.rendered.text).toContain("What is not covered");
+    expect(body.rendered.text).toContain("Agency repair");
+    expect(body.rendered.excluded).toHaveLength(1);
+  });
+
+  it("renders Arabic natively rather than translating English headings", async () => {
+    const body = ok(
+      await call("signal.lead", "POST", "/v1/signal/creatives/coverage-table", {
+        productLine: "motor",
+        locale: "ar",
+        rows: [{ label: "السيارة البديلة", included: true, source: "وثيقة التأمين 2026 §3" }]
+      }),
+      200
+    );
+    expect(body.rendered.text).toContain("ما تشمله الوثيقة");
+    expect(body.rendered.text).not.toContain("What is covered");
+  });
+
+  it("cannot claim a lift for a tenant that never configured a holdout", async () => {
+    // The study is off unless a tenant switches it on, so the readout must report the absence of
+    // a control group rather than a number computed against nobody.
+    const body = ok(await call("signal.lead", "GET", "/v1/signal/incrementality/readout?days=90"), 200);
+    // No demand in the window and no holdout are different reasons and the same answer: a lift
+    // cannot be stated. Which one it is depends on the seed, not on the caller.
+    expect(["no_demand", "no_holdout"]).toContain(body.verdict);
+    expect(body.absoluteLiftPct).toBeNull();
+    expect(body.relativeLiftPct).toBeNull();
+    // What it did measure, it says: owned outreach, not the whole marketing mix.
+    expect(body.scope).toBe("owned_outreach");
+  });
+
+  it("withholds latent-demand reasons under the floor instead of dropping the cell", async () => {
+    // The floor applies to the unpriced count — the sensitive number — not to total traffic,
+    // which is the tenant's own and carries no personal data. A thin cell still appears, saying
+    // it is suppressed: omitting it would erase a real gap, and showing its reasons on four
+    // requests would describe people.
+    const body = ok(await call("signal.lead", "GET", "/v1/signal/demand/latent?days=365"), 200);
+    expect(Array.isArray(body.cells)).toBe(true);
+    expect(body.floor).toBeGreaterThanOrEqual(20);
+    type Cell = { requests: number; unpriced: number; reasons: unknown[]; suppressed: boolean };
+    for (const cell of body.cells as Cell[]) {
+      // A cell listed at 0% unpriced would say "nothing to see" and pad the view.
+      expect(cell.unpriced).toBeGreaterThan(0);
+      if (cell.suppressed) {
+        expect(cell.unpriced).toBeLessThan(body.floor);
+        expect(cell.reasons).toHaveLength(0);
+        // The count survives the suppression; only the reasons go.
+        expect(cell.requests).toBeGreaterThanOrEqual(cell.unpriced);
+      } else {
+        expect(cell.unpriced).toBeGreaterThanOrEqual(body.floor);
+      }
+    }
+  });
+});
