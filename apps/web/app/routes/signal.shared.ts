@@ -146,6 +146,86 @@ export interface HoldoutCohort {
 }
 
 /** Mirrors packages/core/src/signal-holdout.ts `HoldoutReadout`, the body of GET /v1/signal/holdout/readout. */
+/* --- Demand we could not price, and whether outreach caused anything --------
+ * Mirrors apps/api/src/engines/signal-latent-demand.ts and
+ * packages/core/src/signal-incrementality.ts. Both answer a question the
+ * spend-led views cannot: latent demand is the panel saying "we don't write
+ * that risk", and incrementality is the difference between "we reached people"
+ * and "we caused something".
+ */
+
+export interface LatentReason {
+  /** `declined` | `referred` | `timeout` | `error` | `no_answer`. */
+  reason: string;
+  declineReason: string | null;
+  count: number;
+}
+
+export interface LatentCell {
+  productId: string;
+  channelId: string;
+  requests: number;
+  unpriced: number;
+  unpricedRate: number;
+  reasons: LatentReason[];
+  /** Under the disclosure floor: the count is shown, the reasons are withheld. */
+  suppressed: boolean;
+}
+
+export interface LatentDemand {
+  cells: LatentCell[];
+  requestsConsidered: number;
+  unpricedConsidered: number;
+  floor: number;
+}
+
+export interface IncrementalityArm {
+  eligible: number;
+  binds: number;
+}
+
+export interface Incrementality {
+  verdict: "lift_proven" | "lift_reversed" | "inconclusive" | "underpowered" | "no_holdout" | "no_demand";
+  scope: string;
+  treated: IncrementalityArm;
+  holdout: IncrementalityArm;
+  absoluteLiftPct: number | null;
+  relativeLiftPct: number | null;
+  zScore: number | null;
+  neededPerArm: number | null;
+  holdoutBps: number;
+}
+
+export interface IncrementalitySummary {
+  /** `dem.v.<verdict>` — the screen never invents a verdict word of its own. */
+  verdictKey: string;
+  tone: "accent" | "warn" | "neutral";
+  /** Whether the readout is entitled to show a number at all. */
+  showsLift: boolean;
+}
+
+export function incrementalitySummary(v: Incrementality): IncrementalitySummary {
+  return {
+    verdictKey: `dem.v.${v.verdict}`,
+    // Only a measured loss is a warning: "inconclusive" and "underpowered" are the honest
+    // states of a young study, and colouring them red would push someone to stop reading early.
+    tone: v.verdict === "lift_proven" ? "accent" : v.verdict === "lift_reversed" ? "warn" : "neutral",
+    // The gate the whole feature exists for: no lift figure without a control group. It is
+    // verdict-first on purpose. A payload that says `no_holdout` and still carries a percentage
+    // is a stale or broken readout, and the screen must not print the number just because it
+    // arrived — the verdict is the one that was computed against the arms.
+    showsLift: (v.verdict === "no_holdout" || v.verdict === "no_demand" ? false : true) && v.absoluteLiftPct !== null
+  };
+}
+
+/** The reasons, worst first, as one line — the provider's own words where they gave any. */
+export function latentReasons(cell: LatentCell): string {
+  return [...cell.reasons]
+    .sort((a, b) => b.count - a.count)
+    .map((r) => `${r.declineReason ?? r.reason} (${r.count})`)
+    .join(" · ");
+}
+
 export interface HoldoutReadout {
   status: "ok" | "no_holdout" | "no_conversions" | "no_spend";
   since: number;
@@ -1494,6 +1574,37 @@ const LABELS: Record<string, Record<string, string>> = {
 
     /* audience value */
     "aud.title": "Audiences and value",
+    "dem.title": "Where the market says no",
+    "dem.lede": "Quotes no provider would price, and whether our outreach caused anything at all.",
+    "dem.caption": "Quotes the panel would not price, by product and channel",
+    "dem.requests": "Requests",
+    "dem.unpriced": "Not priced",
+    "dem.rate": "Unpriced",
+    "dem.reasons": "Why the panel said no",
+    "dem.suppressed": "Withheld",
+    "dem.suppressedHint": "Fewer than {n} unanswered requests. The count is shown; the reasons are withheld.",
+    "dem.floor": "Disclosure floor: {n}",
+    "dem.empty": "No quote requests in this window",
+    "dem.emptyBody": "Latent demand appears when a request reaches the panel and nobody prices it.",
+    "dem.incTitle": "Did our outreach cause anything",
+    "dem.incLede": "Measured against a withheld group of the same people, not against last month.",
+    "dem.verdict": "Verdict",
+    "dem.treated": "Contacted",
+    "dem.holdout": "Withheld from contact",
+    "dem.lift": "Absolute lift",
+    "dem.relLift": "Relative lift",
+    "dem.z": "z score",
+    "dem.needed": "Needed per arm",
+    "dem.scope": "Covers owned outreach only: an ad may still have reached a withheld person.",
+    "dem.v.lift_proven": "Lift proven",
+    "dem.v.lift_reversed": "Lower than the withheld group",
+    "dem.v.inconclusive": "No difference we can call",
+    "dem.v.underpowered": "Too few people to call it",
+    "dem.v.no_holdout": "No holdout configured",
+    "dem.v.no_demand": "No demand in this window",
+    "dem.noHoldoutAction": "Switch a holdout on in Signal settings before reading any lift.",
+    "dem.openCockpit": "Open the cockpit",
+    "dem.audience": "Held out",
     "aud.lede": "What each audience is worth against what it costs to reach.",
     "aud.caption": "Value, cost and conversion per audience",
     "aud.size": "Size",
@@ -2214,6 +2325,37 @@ const LABELS: Record<string, Record<string, string>> = {
 
     /* audience value */
     "aud.title": "الجماهير والقيمة",
+    "dem.title": "حيث يقول السوق لا",
+    "dem.lede": "عروض لم يسعّرها أي مزوّد، وما إذا كان تواصلنا قد أحدث أثرًا أصلًا.",
+    "dem.caption": "عروض لم يسعّرها المزوّدون، حسب المنتج والقناة",
+    "dem.requests": "الطلبات",
+    "dem.unpriced": "بدون سعر",
+    "dem.rate": "نسبة عدم التسعير",
+    "dem.reasons": "لماذا رفض المزوّدون",
+    "dem.suppressed": "محجوب",
+    "dem.suppressedHint": "أقل من {n} طلبًا بلا إجابة. يُعرض العدد وتُحجب الأسباب.",
+    "dem.floor": "حد الإفصاح: {n}",
+    "dem.empty": "لا توجد طلبات عروض في هذه الفترة",
+    "dem.emptyBody": "يظهر الطلب غير المسعّر عندما يصل إلى المزوّدين ولا يسعّره أحد.",
+    "dem.incTitle": "هل أحدث تواصلنا أثرًا",
+    "dem.incLede": "يُقاس مقابل مجموعة محجوبة من الأشخاص أنفسهم، لا مقابل الشهر الماضي.",
+    "dem.verdict": "الحكم",
+    "dem.treated": "تم التواصل",
+    "dem.holdout": "حُجب عن التواصل",
+    "dem.lift": "الأثر المطلق",
+    "dem.relLift": "الأثر النسبي",
+    "dem.z": "درجة z",
+    "dem.needed": "المطلوب لكل مجموعة",
+    "dem.scope": "يشمل التواصل المملوك فقط: قد يكون إعلان وصل إلى شخص محجوب.",
+    "dem.v.lift_proven": "أثر مثبت",
+    "dem.v.lift_reversed": "أقل من المجموعة المحجوبة",
+    "dem.v.inconclusive": "لا فرق يمكن الجزم به",
+    "dem.v.underpowered": "العدد أقل من أن يُحكم",
+    "dem.v.no_holdout": "لا توجد مجموعة محجوبة",
+    "dem.v.no_demand": "لا طلب في هذه الفترة",
+    "dem.noHoldoutAction": "شغّل مجموعة محجوبة في إعدادات Signal قبل قراءة أي أثر.",
+    "dem.openCockpit": "افتح لوحة القيادة",
+    "dem.audience": "المحجوبون",
     "aud.lede": "قيمة كل جمهور مقابل تكلفة الوصول إليه.",
     "aud.caption": "القيمة والتكلفة ومعدل التحويل لكل جمهور",
     "aud.size": "الحجم",

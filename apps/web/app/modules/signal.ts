@@ -15,6 +15,7 @@ export const signal: WorkspaceSpec = {
   links: [
     { href: "/signal/cockpit", labelKey: "link.cockpit", permission: "signal:spend:read" },
     { href: "/signal/studio", labelKey: "link.studio", permission: "signal:campaigns:read" },
+    { href: "/signal/demand", labelKey: "link.demand", permission: "signal:spend:read" },
     { href: "/signal/audience-value", labelKey: "link.audience-value", permission: "signal:audiences:read" },
     { href: "/signal/answer-engines", labelKey: "link.answer-engines", permission: "signal:aeo:read" },
     { href: "/signal/experiments", labelKey: "link.experiments", permission: "signal:experiments:read" },
@@ -160,6 +161,7 @@ export const signal: WorkspaceSpec = {
       import: "Import",
 
       "link.cockpit": "Growth cockpit",
+      "link.demand": "Demand",
       "link.studio": "Campaign studio",
       "link.audience-value": "Audiences and value",
       "link.answer-engines": "Answer engines",
@@ -304,6 +306,7 @@ export const signal: WorkspaceSpec = {
       import: "استيراد",
 
       "link.cockpit": "مركز قيادة النمو",
+      "link.demand": "الطلب",
       "link.studio": "استوديو الحملات",
       "link.audience-value": "الجماهير والقيمة",
       "link.answer-engines": "محرّكات الإجابات",

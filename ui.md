@@ -423,7 +423,7 @@ Anything the user needs to *read* belongs on the page.
 
 ## 6. Route index
 
-All 133 declared routes, in manifest order. `routes.inventory.test.ts` holds
+All 134 declared routes, in manifest order. `routes.inventory.test.ts` holds
 this table to `apps/web/app/routes.ts` — URL, route module and the count above —
 so a screen cannot ship missing from the inventory a reader is told to consult
 first. What each screen *does* is still written by hand; what exists is not.
@@ -535,6 +535,7 @@ first. What each screen *does* is still written by hand; what exists is not.
 | `/signal/cockpit` | [signal-cockpit.tsx](apps/web/app/routes/signal-cockpit.tsx) |
 | `/signal/studio` | [signal-studio.tsx](apps/web/app/routes/signal-studio.tsx) |
 | `/signal/creatives/:id/image` | [signal-creative-image.tsx](apps/web/app/routes/signal-creative-image.tsx) |
+| `/signal/demand` | [signal-demand.tsx](apps/web/app/routes/signal-demand.tsx) |
 | `/signal/audience-value` | [signal-audience-value.tsx](apps/web/app/routes/signal-audience-value.tsx) |
 | `/signal/answer-engines` | [signal-answer-engines.tsx](apps/web/app/routes/signal-answer-engines.tsx) |
 | `/signal/experiments` | [signal-experiments.tsx](apps/web/app/routes/signal-experiments.tsx) |

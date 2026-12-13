@@ -95,6 +95,7 @@ export const en = {
   "nav.orbit": "Conversations",
   "nav.signal/cockpit": "Cockpit",
   "nav.signal/studio": "Studio",
+  "nav.signal/demand": "Demand",
   "nav.signal/audience-value": "Audiences",
   "nav.signal/answer-engines": "AEO",
   "nav.signal/experiments": "Experiments",

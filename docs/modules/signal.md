@@ -58,6 +58,15 @@ Reviewer · SIGNAL Module Admin · Developer (pixel/feeds).
   report what has already been sold. Each signal carries the observations it
   was read from and a statement with its basis in it. A move under 2% is
   reported flat; the direction is a description of the past, never a forecast.
+- **Demand tab** (`/signal/demand`, permission `signal:spend:read`). One screen
+  for the two questions the spend-led views cannot answer: what the panel would
+  not price, and whether outreach caused anything. Read-only on purpose — a
+  screen that could edit the holdout share would let someone widen the study
+  after seeing the numbers. The lift figure is verdict-first: a readout that
+  says `no_holdout` renders no percentage even if one arrives in the payload,
+  because the verdict is the part computed against the arms. A thin cell still
+  appears, marked withheld, rather than being dropped: dropping erases a real
+  gap, printing its reasons describes the people behind them.
 - **Latent demand** (SIG-061, `GET /v1/signal/demand/latent`). The quotes the
   panel would not price — a request every provider declined, referred or timed
   out is a product-market gap rather than a funnel problem, and only this view

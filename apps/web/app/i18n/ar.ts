@@ -93,6 +93,7 @@ export const ar: Messages = {
   "nav.orbit": "المحادثات",
   "nav.signal/cockpit": "مركز القيادة",
   "nav.signal/studio": "الاستوديو",
+  "nav.signal/demand": "الطلب",
   "nav.signal/audience-value": "الجمهور",
   "nav.signal/answer-engines": "محركات الإجابة",
   "nav.signal/experiments": "التجارب",

@@ -103,6 +103,7 @@ describe("LYRA_MODULES route gating", () => {
     expect(paths).toContain("signal/cockpit");
     expect(paths).toContain("signal/studio");
     expect(paths).toContain("signal/creatives/:id/image");
+    expect(paths).toContain("signal/demand");
     expect(paths).toContain("signal/audience-value");
     expect(paths).toContain("signal/answer-engines");
     expect(paths).toContain("signal/experiments");
