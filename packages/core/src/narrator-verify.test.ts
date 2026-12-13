@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { extractNumbers, normalizeDigits, verifyGroundedClaims, verifyGroundedness, requireGrounded } from "./narrator-verify.js";
+import { extractNumbers, materialFigures, normalizeDigits, verifyGroundedClaims, verifyGroundedness, requireGrounded, verifyMaterialClaims } from "./narrator-verify.js";
 
 describe("verifyGroundedness", () => {
   it("passes text whose numbers all trace back to the context", () => {
@@ -152,5 +152,51 @@ describe("requireGrounded", () => {
 
   it("carries the caller's policy through, so advisory surfaces can flag not refuse", () => {
     expect(requireGrounded("A premium of 900.", evidence, "flag").action).toBe("flag");
+  });
+});
+
+describe("materialFigures", () => {
+  it("takes percentages, currency amounts and thousands-scale figures", () => {
+    expect(materialFigures("save 40% today")).toEqual(["40%"]);
+    expect(materialFigures("from AED 1,200")).toEqual(["1200"]);
+    expect(materialFigures("cover from 12500")).toEqual(["12500"]);
+    expect(materialFigures("0.5% interest")).toEqual(["0.5%"]);
+  });
+
+  it("ignores counts and list numbering, which are not claims", () => {
+    // A blanket numeric gate blocks this copy, which is how a gate earns a reputation for
+    // crying wolf and gets routed around.
+    expect(materialFigures("3 easy steps to cover")).toEqual([]);
+    expect(materialFigures("variant 1: cover that fits your car")).toEqual([]);
+    expect(materialFigures("within 14 days")).toEqual([]);
+  });
+});
+
+describe("verifyMaterialClaims", () => {
+  it("passes a claim the evidence supplied, in either notation", () => {
+    expect(verifyMaterialClaims("save 40% today", ["Motor promo: 40% off"]).ok).toBe(true);
+    expect(verifyMaterialClaims("from AED 1200", ["quoted at AED 1,200"]).ok).toBe(true);
+  });
+
+  it("catches a percentage the brief never gave", () => {
+    const v = verifyMaterialClaims("save 40% on your policy", ["Motor insurance promo"]);
+    expect(v.ok).toBe(false);
+    expect(v.mismatches).toEqual(["40%"]);
+  });
+
+  it("catches an invented price", () => {
+    const v = verifyMaterialClaims("cover from AED 899", ["Motor insurance, price shown at quote"]);
+    expect(v.ok).toBe(false);
+    expect(v.mismatches).toEqual(["899"]);
+  });
+
+  it("fails with nothing to check against, rather than passing", () => {
+    // The same rule as `requireGrounded`: a verifier with no evidence has verified nothing.
+    expect(verifyMaterialClaims("save 40%", []).ok).toBe(false);
+    expect(verifyMaterialClaims("save 40%", ["   "]).ok).toBe(false);
+  });
+
+  it("passes prose carrying no claim at all", () => {
+    expect(verifyMaterialClaims("cover that fits your car, quote in minutes", ["Motor promo"]).ok).toBe(true);
   });
 });

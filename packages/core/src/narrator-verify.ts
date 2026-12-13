@@ -228,3 +228,49 @@ export function verifyGroundedClaims(text: string, grounding: GroundingClaims): 
   const mismatches = extractNumbers(text).filter((n) => !nearAny(n, pool));
   return { ok: mismatches.length === 0, mismatches };
 }
+
+/**
+ * The figures in a piece of published copy that a regulator would call a claim.
+ *
+ * `verifyGroundedness` compares *every* number, which is right for a narrative assembled from a
+ * snapshot and wrong for an advertisement. "3 easy steps" and a list index are not claims, and a
+ * gate that blocks them is a gate the copywriter learns to route around. What is regulated is a
+ * **price**, a **percentage** and an **amount**: "save 40%", "AED 1,200", "0% interest".
+ *
+ * So this extracts only those — a percentage, a currency-prefixed amount, or a thousands-scale
+ * figure — normalised to digits so `1,200` and `1200` compare equal. Everything else is prose.
+ */
+export function materialFigures(text: string): string[] {
+  const pattern =
+    /(?:\d[\d,]*(?:\.\d+)?\s*%|(?:AED|SAR|EGP|USD|GBP|EUR|QAR|KWD|BHD|OMR|JOD)\s*\d[\d,]*(?:\.\d+)?|[$£€]\s*\d[\d,]*(?:\.\d+)?|\d[\d,]{3,}(?:\.\d+)?)/gi;
+  // The `%` is kept: 40 and 40% are different claims, and folding them together would let a
+  // discount borrow a count's figure.
+  return (text.match(pattern) ?? []).map((raw) =>
+    raw
+      .replace(/[^\d.,%]/g, "")
+      .replace(/,/g, "")
+      .replace(/\.$/, "")
+  );
+}
+
+/**
+ * `verifyMaterialClaims` — every percentage or amount in published copy has to be one the
+ * evidence supplied.
+ *
+ * Distinct from `requireGrounded` on purpose, and used where copy is *authored* rather than
+ * assembled: an ad's numbers are the regulated part, and checking them against the brief is the
+ * difference between "the model wrote a promotion" and "the model invented one".
+ *
+ * An empty evidence list fails — same rule as `requireGrounded`, for the same reason: a checker
+ * with nothing to check against has not checked anything.
+ */
+export function verifyMaterialClaims(
+  text: string,
+  contextLines: readonly string[]
+): { ok: boolean; mismatches: string[] } {
+  const evidence = contextLines.length === 0 || contextLines.every((l) => l.trim() === "") ? null : contextLines;
+  if (evidence === null) return { ok: false, mismatches: materialFigures(text) };
+  const known = new Set(materialFigures(evidence.join("\n")));
+  const mismatches = materialFigures(text).filter((n) => !known.has(n));
+  return { ok: mismatches.length === 0, mismatches };
+}

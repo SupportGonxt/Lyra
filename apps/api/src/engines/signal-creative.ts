@@ -5,6 +5,7 @@ import {
   emit,
   preflightCreative,
   sha256Hex,
+  verifyMaterialClaims,
   type Ctx,
   type ComplianceFinding,
   type ComplianceResult,
@@ -310,6 +311,48 @@ async function generateLocale(
       const licence = checkLicence(withDisclosure, allowedLicences, foreignLicences);
       const text = appendLicence(withDisclosure, licence.expected);
       const compliance = preflightCreative(text, scope, kit, licence);
+
+      // **The fourth lane: groundedness.** The three lanes above ask whether the copy breaks a
+      // rule, whether the disclosure is present and whether the licence is the right one. None
+      // of them asks whether the *numbers* were ever true. A creative is public copy, so a
+      // premium, a discount or a saving the platform never quoted is a figure invented for the
+      // public — and it passes every existing lane, because inventing a number breaks no rule.
+      //
+      // Evidence is everything the model was entitled to know: the brief, the campaign context,
+      // the disclosure and the licence line. The last two matter especially, because they are
+      // appended *after* generation and carry numbers (`20`, `BRK-00045`) that never appear in
+      // the brief — without them every licensed creative would be blocked by its own compliance
+      // line.
+      //
+      // Ungrounded numbers are **blocked**, not flagged: the numbers that appear in an ad are
+      // prices, rates and percentages, which are the regulated claims. The cost is a false
+      // positive on "3 easy steps"; the alternative is letting a fabricated premium through to
+      // a reviewer who has no reason to doubt it.
+      // Only the figures a regulator would call a claim — a price, a percentage, an amount. A
+      // blanket numeric check would block "3 easy steps" and still miss nothing that matters.
+      const grounded = verifyMaterialClaims(text, [
+        brief.brief,
+        ...(brief.context ?? []),
+        scope.disclosure?.wording ?? "",
+        licence.expected ?? ""
+      ]);
+      const preflight: CreativePreflight = grounded.ok
+        ? compliance
+        : {
+            ...compliance,
+            // Flagged, not blocked: a human should see a draft that quotes a figure the brief
+            // never gave, and the flag stops it publishing until they do.
+            status: compliance.status === "blocked" ? "blocked" : "flagged",
+            lane: compliance.lane ?? "soft_flag",
+            findings: [
+              ...compliance.findings,
+              ...grounded.mismatches.map((n): ComplianceFinding => ({
+                rule: "ungrounded_figure",
+                excerpt: n,
+                note: "the creative states a figure the brief never gave; a price, a rate or a saving in published copy has to be one the platform can cite"
+              }))
+            ]
+          };
       const id = newId("crv", ctx.now);
 
       await ctx.db.insert(schema.signalCreatives).values({
@@ -325,8 +368,8 @@ async function generateLocale(
         // key the day something writes bytes to R2 for real.
         contentRef: text,
         variantGroup: brief.variantGroup ?? null,
-        complianceStatus: compliance.status,
-        complianceNotesJson: complianceNotes(ctx.now, compliance),
+        complianceStatus: preflight.status,
+        complianceNotesJson: complianceNotes(ctx.now, preflight),
         performanceJson: null,
         generatedBy: "ai",
         aiAuditId: res.auditId,
@@ -336,12 +379,12 @@ async function generateLocale(
 
       // docs/30 SIGNAL 4: a flagged draft waits for a human reviewer; the
       // bus is how that reviewer's queue hears of it.
-      if (compliance.status === "flagged") {
+      if (preflight.status === "flagged") {
         await emit(ctx, {
           module: "signal",
           type: "signal.creative.flagged",
           subject: id,
-          data: { creativeId: id, campaignId: brief.campaignId ?? null, rules: compliance.findings.map((f) => f.rule) }
+          data: { creativeId: id, campaignId: brief.campaignId ?? null, rules: preflight.findings.map((f) => f.rule) }
         });
       }
 
@@ -349,9 +392,9 @@ async function generateLocale(
         id,
         locale,
         text,
-        complianceStatus: compliance.status,
-        complianceFindings: compliance.findings,
-        disclosure: compliance.disclosure,
+        complianceStatus: preflight.status,
+        complianceFindings: preflight.findings,
+        disclosure: preflight.disclosure,
         aiAuditId: res.auditId
       });
     }

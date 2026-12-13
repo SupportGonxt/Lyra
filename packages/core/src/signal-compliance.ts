@@ -10,7 +10,9 @@ export type ComplianceRule =
   | "no_guarantee_of_cover"
   | "tenant_banned_claim"
   | "brand_forbidden_word"
-  | "brand_required_phrase_missing";
+  | "brand_required_phrase_missing"
+  /** A price, rate or saving in the copy that the brief never supplied (`verifyMaterialClaims`). */
+  | "ungrounded_figure";
 
 export interface ComplianceFinding {
   rule: ComplianceRule | DisclosureReason | LicenceReason;
