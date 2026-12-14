@@ -191,6 +191,10 @@ const HAND_WRITTEN: Op[] = [
 
   // docs/27 F23. Claim money in both directions: paying out of the insurer's
   // float, and what a third party gives back afterwards.
+  // The FNOL write. Registered before the generic CRUD mount because a claim is not a row
+  // someone types: it snapshots the cover in force, numbers itself and emits into ORBIT. It was
+  // absent here, so the SDK could read claims and never register one.
+  { method: "post", path: "/v1/axis/claims", summary: "Register a claim notification (FNOL): snapshots the cover in force, numbers itself and emits into ORBIT. It never refuses on failed cover — refusing to record a notification is a conduct failure", permission: "axis:claims:register", tag: "axis", requestBody: true },
   { method: "post", path: "/v1/axis/claims/coverage-check", summary: "Cover in force on the incident date, without writing anything", permission: "axis:claims:register", tag: "axis", requestBody: true },
   { method: "post", path: "/v1/axis/claims/{id}/transition", summary: "Move a claim through its state machine", permission: "axis:claims:update", tag: "axis", requestBody: true },
   { method: "post", path: "/v1/axis/claims/{id}/reserves", summary: "Append a reserve movement on one head", permission: "axis:claims:reserve", tag: "axis", requestBody: true },
@@ -254,7 +258,7 @@ const HAND_WRITTEN: Op[] = [
   // documented the wrong handler.
   { method: "get", path: "/v1/ledger/period/{code}", summary: "One accounting period and its close checklist", permission: "ledger:periods:read", tag: "ledger" },
   { method: "post", path: "/v1/ledger/periods/{code}/close", summary: "Soft or hard close a period (dual control)", permission: "ledger:periods:close", tag: "ledger", requestBody: true },
-  { method: "post", path: "/v1/ledger/periods/{code}/reopen", summary: "Reopen a soft-closed period", permission: "ledger:periods:close", tag: "ledger" },
+  { method: "post", path: "/v1/ledger/periods/{code}/reopen", summary: "Reopen a closed period; its own capability, always under dual control and never auto-approved", permission: "ledger:periods:reopen", tag: "ledger" },
   { method: "get", path: "/v1/ledger/year-end/{year}", summary: "The entry that would zero income and expense into retained earnings", permission: "ledger:journals:read", tag: "ledger" },
   { method: "post", path: "/v1/ledger/year-end/{year}", summary: "Post the year-end close (dual control)", permission: "ledger:periods:year_end", tag: "ledger" },
   { method: "get", path: "/v1/ledger/reports/trial-balance", summary: "Trial balance as at a moment", permission: "ledger:journals:read", tag: "ledger" },
@@ -357,7 +361,7 @@ const HAND_WRITTEN: Op[] = [
   { method: "post", path: "/v1/analytics/ask", summary: "Compile a question in words into a report definition over the caller's own catalogue (gateway purpose analytics.ask, audited); runs nothing, 422 ask_refused rather than a guess", permission: "analytics:reports:run", tag: "analytics", requestBody: true },
   { method: "get", path: "/v1/analytics/runs/{id}", summary: "A completed run with its rows, totals and truncation flag", permission: "analytics:reports:read", tag: "analytics" },
   { method: "post", path: "/v1/analytics/exports", summary: "Render a run to xlsx, pdf, csv or json", permission: "analytics:exports:create", tag: "analytics", requestBody: true },
-  { method: "get", path: "/v1/analytics/exports", summary: "The caller's recent exports and their state", permission: "analytics:exports:create", tag: "analytics" },
+  { method: "get", path: "/v1/analytics/exports", summary: "The caller's recent exports and their state; reading the register is gated by the download permission, not the create one", permission: "analytics:exports:download", tag: "analytics" },
   { method: "get", path: "/v1/analytics/exports/{id}/download", summary: "Download a rendered export", permission: "analytics:exports:download", tag: "analytics" },
   { method: "get", path: "/v1/analytics/feed/{dataset}", summary: "Incremental NDJSON feed of one dataset for a warehouse or BI tool", permission: "analytics:exports:create", tag: "analytics" },
   { method: "get", path: "/v1/analytics/schedules", summary: "Report schedules and their next run", permission: "analytics:schedules:read", tag: "analytics" },
@@ -447,7 +451,7 @@ const HAND_WRITTEN: Op[] = [
   // Meta+Google", and until this route there was no publish path at all.
   // Consequential: gated on the signal.creative_publish approval, 202 when it
   // queues, one placement row per (creative, provider), PAUSED on the platform.
-  { method: "post", path: "/v1/signal/creatives/{id}/publish", summary: "Place a cleared creative on the connected ad platforms (Meta, Google) as PAUSED ads; idempotent per (creative, provider) and 202 when the signal.creative_publish approval queues it", permission: "signal:creatives:approve", tag: "signal", requestBody: true },
+  { method: "post", path: "/v1/signal/creatives/{id}/publish", summary: "Place a cleared creative on the connected ad platforms (Meta, Google) as PAUSED ads; idempotent per (creative, provider) and 202 when the signal.creative_publish approval queues it. Publishing is its own capability, separate from approving it", permission: "signal:creatives:publish", tag: "signal", requestBody: true },
   { method: "post", path: "/v1/signal/watch/run", summary: "The anomaly guard by hand: a spend spike or a tracking break pauses the campaign, audits it, announces signal.anomaly.detected and puts a notice in the inbox of whoever runs campaigns (docs/modules/signal.md §2.3)", permission: "signal:autopilot:run", tag: "signal" },
   { method: "get", path: "/v1/signal/next", summary: "What to do next, worst first: each suggestion carries the figures that produced it and the screen (with its permission) that acts on it — whitespace from SCOUT, cleared-but-unpublished copy, unbounded budgets, consent mismatches, stale or losing answer pages and experiments that cannot conclude", permission: "signal:campaigns:read", tag: "signal" },
   // J-M3. A week with no sample reports share: null, never 0.
@@ -532,6 +536,11 @@ const HAND_WRITTEN: Op[] = [
   { method: "post", path: "/v1/axis/cases/import", summary: "Bulk-import cases from CSV (AXIS-001). Per-row honest: the response names every line that failed and why; duplicate refs are counted, not errors", permission: "axis:cases:create", tag: "axis", requestBody: true },
   { method: "post", path: "/v1/axis/cases/bulk", summary: "Bulk actions on cases — assign, reprioritise, close, tag (AXIS-007). Per-row permission checks and audit; the response names every case that failed and why", permission: "axis:cases:update", tag: "axis", requestBody: true },
   { method: "post", path: "/v1/signal/outreach/run", summary: "Run the acquisition outreach sweep now — draft, consent-gate, approval-gate, send, and record the lead touch (also runs on the nightly tick)", permission: "signal:outreach:send", tag: "signal" },
+  // The spend write path the import feeds: a manual line, and the correction of one. Both were
+  // reachable by HTTP and invisible to the SDK.
+  { method: "post", path: "/v1/signal/spend", summary: "Record one spend line (campaign, channel, day, amountMinor, currency) idempotently; a (campaign, channel, day) already held is corrected, not doubled", permission: "signal:spend:write", tag: "signal", requestBody: true },
+  { method: "patch", path: "/v1/signal/spend/{id}", summary: "Correct a recorded spend line; the campaign is fixed, the amount and delivery numbers are not", permission: "signal:spend:write", tag: "signal", requestBody: true },
+  { method: "put", path: "/v1/signal/spend/{id}", summary: "Correct a recorded spend line (same handler as PATCH)", permission: "signal:spend:write", tag: "signal", requestBody: true },
   { method: "post", path: "/v1/signal/spend/import", summary: "Import spend actuals from CSV (day, campaignId, channel, amountMinor, currency, impressions, clicks, conversions). Per-line honest; a (campaign, channel, day) already held is corrected, not doubled", permission: "signal:spend:write", tag: "signal", requestBody: true },
   { method: "post", path: "/v1/signal/spend/pull", summary: "Pull daily spend from every connected ad account (Google Ads, Meta; connectors on transport `ads`) through the import's write path — optional body {since, until} as YYYY-MM-DD, default the last three whole days, at most 31. A tenant with no ad connector gets connectors: 0 and nothing changes", permission: "signal:spend:write", tag: "signal", requestBody: true },
   { method: "post", path: "/v1/signal/conversions/export", summary: "Report attributed binds with their value to every connected ad account that takes conversions (Google Ads offline click conversions by gclid; Meta Conversions API by fbclid, or SHA-256 email/phone only under data-sharing consent) so the platforms bid on value (SIG-032, ADR-0112). The same run the nightly tick makes. Each bind goes to an account once; a bind whose customer has not consented to marketing is skipped. Stands down (standDown: no_value_rule) until moduleConfig.signal.settings.conversionValue is set to {basis: commission} or {basis: premium_rate, ratePpm}", permission: "signal:spend:write", tag: "signal" },

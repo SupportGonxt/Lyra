@@ -2687,7 +2687,7 @@ export interface Operations {
   "POST /v1/axis/cases/{id}/transition": Op<{ id: string }, never, Record<string, unknown>, Record<string, unknown>>;
   "POST /v1/axis/census/normalise": Op<never, never, Record<string, unknown>, Record<string, unknown>>;
   "GET /v1/axis/claims": Op<never, { limit?: number; cursor?: string; q?: string; sort?: string }, never, Page<AxisClaims>>;
-  "POST /v1/axis/claims": Op<never, never, AxisClaims, AxisClaims>;
+  "POST /v1/axis/claims": Op<never, never, Record<string, unknown>, Record<string, unknown>>;
   "POST /v1/axis/claims/coverage-check": Op<never, never, Record<string, unknown>, Record<string, unknown>>;
   "GET /v1/axis/claims/{id}": Op<{ id: string }, never, never, AxisClaims>;
   "PATCH /v1/axis/claims/{id}": Op<{ id: string }, never, AxisClaims, AxisClaims>;
@@ -3412,11 +3412,12 @@ export interface Operations {
   "GET /v1/signal/signal-experiments/{id}": Op<{ id: string }, never, never, SignalSignalExperiments>;
   "PATCH /v1/signal/signal-experiments/{id}": Op<{ id: string }, never, SignalSignalExperiments, SignalSignalExperiments>;
   "GET /v1/signal/spend": Op<never, { limit?: number; cursor?: string; q?: string; sort?: string }, never, Page<SignalSpend>>;
-  "POST /v1/signal/spend": Op<never, never, SignalSpend, SignalSpend>;
+  "POST /v1/signal/spend": Op<never, never, Record<string, unknown>, Record<string, unknown>>;
   "POST /v1/signal/spend/import": Op<never, never, Record<string, unknown>, Record<string, unknown>>;
   "POST /v1/signal/spend/pull": Op<never, never, Record<string, unknown>, Record<string, unknown>>;
   "GET /v1/signal/spend/{id}": Op<{ id: string }, never, never, SignalSpend>;
-  "PATCH /v1/signal/spend/{id}": Op<{ id: string }, never, SignalSpend, SignalSpend>;
+  "PATCH /v1/signal/spend/{id}": Op<{ id: string }, never, Record<string, unknown>, Record<string, unknown>>;
+  "PUT /v1/signal/spend/{id}": Op<{ id: string }, never, Record<string, unknown>, Record<string, unknown>>;
   "POST /v1/signal/watch/run": Op<never, never, never, Record<string, unknown>>;
   "GET /v1/staff/delegations": Op<never, never, never, Record<string, unknown>>;
   "POST /v1/staff/delegations": Op<never, never, Record<string, unknown>, Record<string, unknown>>;
@@ -3495,7 +3496,7 @@ export const OPERATIONS: Record<OperationId, OperationMeta> = {
   "DELETE /v1/analytics/dashboards/{id}": { tag: "analytics", summary: "Soft-delete a dashboard", permission: "analytics:dashboards:write", public: false },
   "GET /v1/analytics/dashboards/{id}/data": { tag: "analytics", summary: "Every tile on a dashboard in one call, under the dashboard's own filters (a tile whose dataset lacks a filter field names it in unfiltered); a stored layout the schema refuses is a 422", permission: "analytics:dashboards:read", public: false },
   "GET /v1/analytics/datasets": { tag: "analytics", summary: "Semantic layer the report builder may offer this caller", permission: null, public: false },
-  "GET /v1/analytics/exports": { tag: "analytics", summary: "The caller's recent exports and their state", permission: "analytics:exports:create", public: false },
+  "GET /v1/analytics/exports": { tag: "analytics", summary: "The caller's recent exports and their state; reading the register is gated by the download permission, not the create one", permission: "analytics:exports:download", public: false },
   "POST /v1/analytics/exports": { tag: "analytics", summary: "Render a run to xlsx, pdf, csv or json", permission: "analytics:exports:create", public: false },
   "GET /v1/analytics/exports/{id}": { tag: "analytics", summary: "Fetch one export", permission: "analytics:exports:download", public: false },
   "GET /v1/analytics/exports/{id}/download": { tag: "analytics", summary: "Download a rendered export", permission: "analytics:exports:download", public: false },
@@ -3576,7 +3577,7 @@ export const OPERATIONS: Record<OperationId, OperationMeta> = {
   "POST /v1/axis/cases/{id}/transition": { tag: "axis", summary: "Move a case through its state machine", permission: "axis:cases:update", public: false },
   "POST /v1/axis/census/normalise": { tag: "axis", summary: "Normalise an any-format employee census into banded lives, with a prior-year diff", permission: "axis:documents:extract", public: false },
   "GET /v1/axis/claims": { tag: "axis", summary: "List claims", permission: "axis:claims:read", public: false },
-  "POST /v1/axis/claims": { tag: "axis", summary: "Create a claim", permission: "axis:claims:create", public: false },
+  "POST /v1/axis/claims": { tag: "axis", summary: "Register a claim notification (FNOL): snapshots the cover in force, numbers itself and emits into ORBIT. It never refuses on failed cover — refusing to record a notification is a conduct failure", permission: "axis:claims:register", public: false },
   "POST /v1/axis/claims/coverage-check": { tag: "axis", summary: "Cover in force on the incident date, without writing anything", permission: "axis:claims:register", public: false },
   "GET /v1/axis/claims/{id}": { tag: "axis", summary: "Fetch one claim", permission: "axis:claims:read", public: false },
   "PATCH /v1/axis/claims/{id}": { tag: "axis", summary: "Update a claim", permission: "axis:claims:update", public: false },
@@ -3928,7 +3929,7 @@ export const OPERATIONS: Record<OperationId, OperationMeta> = {
   "GET /v1/ledger/period/{code}": { tag: "ledger", summary: "One accounting period and its close checklist", permission: "ledger:periods:read", public: false },
   "GET /v1/ledger/periods": { tag: "ledger", summary: "List periods", permission: "ledger:periods:read", public: false },
   "POST /v1/ledger/periods/{code}/close": { tag: "ledger", summary: "Soft or hard close a period (dual control)", permission: "ledger:periods:close", public: false },
-  "POST /v1/ledger/periods/{code}/reopen": { tag: "ledger", summary: "Reopen a soft-closed period", permission: "ledger:periods:close", public: false },
+  "POST /v1/ledger/periods/{code}/reopen": { tag: "ledger", summary: "Reopen a closed period; its own capability, always under dual control and never auto-approved", permission: "ledger:periods:reopen", public: false },
   "GET /v1/ledger/periods/{id}": { tag: "ledger", summary: "Fetch one period", permission: "ledger:periods:read", public: false },
   "GET /v1/ledger/recon-matches": { tag: "ledger", summary: "List recon-matches", permission: "ledger:recon:read", public: false },
   "GET /v1/ledger/recon-matches/{id}": { tag: "ledger", summary: "Fetch one recon matche", permission: "ledger:recon:read", public: false },
@@ -4279,7 +4280,7 @@ export const OPERATIONS: Record<OperationId, OperationMeta> = {
   "PATCH /v1/signal/creatives/{id}": { tag: "signal", summary: "Update a creative", permission: "signal:creatives:approve", public: false },
   "PUT /v1/signal/creatives/{id}/design": { tag: "signal", summary: "Save a creative's studio layout and canvas edits (DesignJson). Not a publish: no approval, audited", permission: "signal:creatives:generate", public: false },
   "GET /v1/signal/creatives/{id}/image": { tag: "signal", summary: "Re-stream a previously generated creative image's bytes", permission: "signal:creatives:read", public: false },
-  "POST /v1/signal/creatives/{id}/publish": { tag: "signal", summary: "Place a cleared creative on the connected ad platforms (Meta, Google) as PAUSED ads; idempotent per (creative, provider) and 202 when the signal.creative_publish approval queues it", permission: "signal:creatives:approve", public: false },
+  "POST /v1/signal/creatives/{id}/publish": { tag: "signal", summary: "Place a cleared creative on the connected ad platforms (Meta, Google) as PAUSED ads; idempotent per (creative, provider) and 202 when the signal.creative_publish approval queues it. Publishing is its own capability, separate from approving it", permission: "signal:creatives:publish", public: false },
   "GET /v1/signal/demand/forward": { tag: "signal", summary: "Report where demand is heading from leading indicators, as a direction rather than a forecast (docs/17 §SIG-036)", permission: "signal:campaigns:read", public: false },
   "GET /v1/signal/demand/latent": { tag: "signal", summary: "Quotes the panel would not price, by product and channel, each cell above the k-anonymity floor with the providers' own decline reasons (docs/17 §SIG-061)", permission: "signal:spend:read", public: false },
   "POST /v1/signal/demo/spend-tick": { tag: "signal", summary: "Insert a spend row per channel per live campaign, keyed off the simulated clock (non-production only)", permission: "signal:autopilot:run", public: false },
@@ -4301,11 +4302,12 @@ export const OPERATIONS: Record<OperationId, OperationMeta> = {
   "GET /v1/signal/signal-experiments/{id}": { tag: "signal", summary: "Fetch one signal experiment", permission: "signal:experiments:read", public: false },
   "PATCH /v1/signal/signal-experiments/{id}": { tag: "signal", summary: "Update a signal experiment", permission: "signal:experiments:decide", public: false },
   "GET /v1/signal/spend": { tag: "signal", summary: "List spend", permission: "signal:spend:read", public: false },
-  "POST /v1/signal/spend": { tag: "signal", summary: "Create a spend", permission: "signal:spend:write", public: false },
+  "POST /v1/signal/spend": { tag: "signal", summary: "Record one spend line (campaign, channel, day, amountMinor, currency) idempotently; a (campaign, channel, day) already held is corrected, not doubled", permission: "signal:spend:write", public: false },
   "POST /v1/signal/spend/import": { tag: "signal", summary: "Import spend actuals from CSV (day, campaignId, channel, amountMinor, currency, impressions, clicks, conversions). Per-line honest; a (campaign, channel, day) already held is corrected, not doubled", permission: "signal:spend:write", public: false },
   "POST /v1/signal/spend/pull": { tag: "signal", summary: "Pull daily spend from every connected ad account (Google Ads, Meta; connectors on transport `ads`) through the import's write path — optional body {since, until} as YYYY-MM-DD, default the last three whole days, at most 31. A tenant with no ad connector gets connectors: 0 and nothing changes", permission: "signal:spend:write", public: false },
   "GET /v1/signal/spend/{id}": { tag: "signal", summary: "Fetch one spend", permission: "signal:spend:read", public: false },
-  "PATCH /v1/signal/spend/{id}": { tag: "signal", summary: "Update a spend", permission: "signal:spend:write", public: false },
+  "PATCH /v1/signal/spend/{id}": { tag: "signal", summary: "Correct a recorded spend line; the campaign is fixed, the amount and delivery numbers are not", permission: "signal:spend:write", public: false },
+  "PUT /v1/signal/spend/{id}": { tag: "signal", summary: "Correct a recorded spend line (same handler as PATCH)", permission: "signal:spend:write", public: false },
   "POST /v1/signal/watch/run": { tag: "signal", summary: "The anomaly guard by hand: a spend spike or a tracking break pauses the campaign, audits it, announces signal.anomaly.detected and puts a notice in the inbox of whoever runs campaigns (docs/modules/signal.md §2.3)", permission: "signal:autopilot:run", public: false },
   "GET /v1/staff/delegations": { tag: "staff", summary: "Who currently holds whose authority", permission: "core:delegations:read", public: false },
   "POST /v1/staff/delegations": { tag: "staff", summary: "Delegate the authority to approve for a window (itself approved)", permission: "core:delegations:write", public: false },
