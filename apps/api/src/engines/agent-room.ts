@@ -7,8 +7,8 @@ import { embedUpsert } from "./vectorize.js";
 import type { Env } from "../env.js";
 
 // docs/16 H3 / docs/02 §4 / docs/10 §2 (`AGENT_ROOM` binding): the AgentRoom
-// Durable Object, one instance per conversation (keyed by `${tenantId}:${
-// conversationId}`, see routes/orbit.ts). Everything this class does is
+// Durable Object, one instance per conversation (keyed by orbit-room.ts's
+// `roomName`, a JSON array of tenant and conversation, see routes/orbit.ts). Everything this class does is
 // orbit-room.ts's `applyTurn`/`checkpoint` — kept that way so the actual logic
 // is unit-testable without a Workers runtime (see the module comment there).
 //
