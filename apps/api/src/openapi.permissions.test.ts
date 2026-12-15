@@ -48,7 +48,12 @@ function namedHandler(body: string, name: string): string {
 interface Claim {
   key: string;
   where: string;
+  /** Literal permissions the comparison below can read. */
   permissions: string[];
+  /** True when the handler (or its named function) calls require_/requireAny at all, even with a
+   *  permission the parser cannot read: `requireAny(ctx.actor, AI_INVOKE, …)`, or a template like
+   *  `${agent.module}:ai:invoke`. Those are inline checks, not delegations. */
+  hasCheck: boolean;
 }
 
 function claims(): Claim[] {
@@ -74,7 +79,9 @@ function claims(): Claim[] {
       }
       const permissions = [...scope.matchAll(/require_?\(\s*ctx\.actor,\s*"([^"]+)"/g)].map((m) => m[1]!)
         .concat([...scope.matchAll(/requireAny\(\s*ctx\.actor,\s*\[([^\]]+)\]/g)].flatMap((m) => [...m[1]!.matchAll(/"([^"]+)"/g)].map((p) => p[1]!)));
-      out.push({ key, where: file.slice(API_SRC.length + 1), permissions });
+      const hasCheck =
+        permissions.length > 0 || /require_?\(\s*ctx\.actor,/.test(scope) || /requireAny\(\s*ctx\.actor,/.test(scope);
+      out.push({ key, where: file.slice(API_SRC.length + 1), permissions, hasCheck });
     }
   }
   return out;
@@ -99,7 +106,59 @@ describe("the permission the SDK states is the one the handler enforces", () => 
   });
 
   it("states a permission wherever the handler requires one", () => {
-    const silent = checked.filter((c) => documented.get(c.key) === null).map((c) => `${c.key} (${c.where})`);
+    const silent = all
+      .filter((c) => c.hasCheck)
+      .filter((c) => documented.has(c.key) && documented.get(c.key) === null)
+      .map((c) => `${c.key} (${c.where})`);
     expect(silent).toEqual([]);
+  });
+});
+
+// The other direction: a route whose document names a permission but whose handler does not write one
+// in its own body. Those are the 19 that delegate the decision to a helper, an engine or middleware —
+// read and confirmed one by one. Left unnamed they would be invisible: deleting the helper's check
+// would keep this file green. Naming them here makes every delegated gate a deliberate entry, and the
+// stale-entry test below keeps the list from outliving the code.
+const DELEGATED = new Map<string, string>([
+  // SCIM: every operation is gated inside the engines/scim.ts function the route calls.
+  ["GET /v1/scim/v2/Users", "listUsers -> require_ core:users:read (engines/scim.ts:73)"],
+  ["POST /v1/scim/v2/Users", "createUser -> require_ core:users:create (engines/scim.ts:136)"],
+  ["GET /v1/scim/v2/Users/{id}", "getUser -> require_ core:users:read (engines/scim.ts:87)"],
+  ["PUT /v1/scim/v2/Users/{id}", "replaceUser -> require_ core:users:update (engines/scim.ts:189)"],
+  ["PATCH /v1/scim/v2/Users/{id}", "patchUser -> require_ core:users:update (engines/scim.ts:208)"],
+  ["DELETE /v1/scim/v2/Users/{id}", "deactivateUser -> require_ core:users:update (engines/scim.ts:234)"],
+  ["GET /v1/scim/v2/Groups", "listGroups -> require_ core:roles:read (engines/scim.ts:267)"],
+  ["GET /v1/scim/v2/Groups/{id}", "getGroup -> require_ core:roles:read (engines/scim.ts:278)"],
+  ["PATCH /v1/scim/v2/Groups/{id}", "patchGroup -> require_ core:roles:assign (engines/scim.ts:294)"],
+  // AI kill switch: the helper requires the permission that matches the direction of travel.
+  ["POST /v1/ai/pause", "setAiPaused(c, true) -> require_ ai:killswitch:use (routes/ai.ts:618)"],
+  ["POST /v1/ai/resume", "setAiPaused(c, false) -> require_ ai:agents:write (routes/ai.ts:618)"],
+  // The report joins a plan with journal actuals on purpose, so the helper demands both grants; the
+  // document carries the budgets one, and its summary names the journal one.
+  ["GET /v1/ledger/reports/budget-vs-actual", "requireBudgetRead -> require_ ledger:budgets:read AND ledger:journals:read (routes/ledger.ts:507)"],
+  ["POST /v1/signal/autopilot/pause", "setAutopilotPaused -> require_ signal:autopilot:pause (routes/signal.ts:541)"],
+  ["POST /v1/signal/autopilot/resume", "setAutopilotPaused -> require_ signal:autopilot:pause (routes/signal.ts:541)"],
+  // Any of three reads: can(...).some(...), then a ForbiddenError naming the first.
+  ["GET /v1/scout/config", "can().some(scout:signals:read | scout:data_products:read | scout:panel_bench:read) (routes/scout.ts:249)"],
+  // The engine, not the route, owns the onboarding grant.
+  ["POST /v1/staff/users/{id}/onboarding", "startStaffOnboarding -> require_ core:onboarding:write (engines/staff.ts:223)"]
+]);
+
+describe("a documented permission is enforced somewhere, and the delegations are named", () => {
+  const all = claims();
+  const delegated = all.filter((c) => !c.hasCheck && documented.has(c.key) && documented.get(c.key) !== null);
+
+  it("has a named delegation for every route that does not state its own check", () => {
+    const anonymous = delegated.filter((c) => !DELEGATED.has(c.key)).map((c) => `${c.key} (${c.where})`);
+    expect(anonymous.join("\n")).toBe("");
+  });
+
+  it("keeps no delegation whose route is gone or now states its own check", () => {
+    const byKey = new Map(all.map((c) => [c.key, c]));
+    const stale = [...DELEGATED.keys()].filter((key) => {
+      const route = byKey.get(key);
+      return !route || route.hasCheck || documented.get(key) === null || !documented.has(key);
+    });
+    expect(stale.join("\n")).toBe("");
   });
 });

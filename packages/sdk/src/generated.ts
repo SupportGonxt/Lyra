@@ -3947,7 +3947,7 @@ export const OPERATIONS: Record<OperationId, OperationMeta> = {
   "GET /v1/ledger/reports/aged": { tag: "ledger", summary: "Aged receivables or payables by counterparty", permission: "ledger:journals:read", public: false },
   "GET /v1/ledger/reports/balance-sheet": { tag: "ledger", summary: "Balance sheet as at a moment", permission: "ledger:journals:read", public: false },
   "GET /v1/ledger/reports/bordereaux": { tag: "ledger", summary: "Outbound bordereaux: per-policy premium and commission for a provider and period", permission: "ledger:journals:read", public: false },
-  "GET /v1/ledger/reports/budget-vs-actual": { tag: "ledger", summary: "Budget against posted actuals for one month, per account and currency", permission: "ledger:budgets:read", public: false },
+  "GET /v1/ledger/reports/budget-vs-actual": { tag: "ledger", summary: "Budget against posted actuals for one month, per account and currency (requires both ledger:budgets:read and ledger:journals:read)", permission: "ledger:budgets:read", public: false },
   "GET /v1/ledger/reports/cash-flow": { tag: "ledger", summary: "Statement of cash flows (IFRS, IAS 7 indirect) for a window", permission: "ledger:journals:read", public: false },
   "GET /v1/ledger/reports/chart-of-accounts": { tag: "ledger", summary: "The chart of accounts with current balances", permission: "ledger:journals:read", public: false },
   "GET /v1/ledger/reports/client-money": { tag: "ledger", summary: "Client money sufficiency: what is held against what is owed", permission: "ledger:client_money:read", public: false },
