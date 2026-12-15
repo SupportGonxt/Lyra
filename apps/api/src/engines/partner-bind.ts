@@ -26,10 +26,14 @@ export async function bindPartner(ctx: Ctx, partnerId: string, quoteId: string):
   if (quote.kind !== "quote") throw conflict(`txn ${quoteId} is not a quote`);
 
   // ponytail: quote.amountMinor is premium, not commission — PARTNER-BIND
-  // (docs/19 §5.2 C) expects gross commission here; orbit_partners has no
-  // commission-rate column yet to derive it. Also check receivableAccount:
-  // sibling EXT-RSHARE pairs 4075 with 1160, this recipe still defaults to
-  // 1100. Resolve before bindPartner() gets a route.
+  // (docs/19 §5.2 C) expects gross commission here; nothing on the quote
+  // carries the tenant's commission rate to derive it. revshare_json holds the
+  // partner's share (orbit-partner-quotes.ts revshareFor), which is the
+  // opposite side of the trade, so it cannot stand in. Resolve before
+  // bindPartner() gets a route.
+  // The receivable is not a gap: 1100 is the pair docs/19 §5.2 C's example
+  // debits, and chart-of-accounts.ts names it Commission Receivable. EXT-RSHARE
+  // pairs 4075 with 1160 because that is a trade receivable, a different line.
   const grossMinor = quote.amountMinor;
   const shareMinor = quote.revshareCalcMinor;
 

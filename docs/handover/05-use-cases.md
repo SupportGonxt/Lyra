@@ -1409,10 +1409,13 @@ implements `bindPartner()`, which posts `PARTNER-BIND` (income account **4075** 
 distinct from the direct-bind **4000**, so partner-origin revenue is separable in
 the ledger without a report-time join) and chains `RSHARE-ACCR` under the same
 `parentTxnId` when the revenue share is non-zero. **It has no route yet, by
-choice, and its own source says why:** `orbit_partners` has no commission-rate
-column, so the engine currently treats the quote's premium as gross commission,
-and its receivable account still defaults to `1100` where the sibling revenue
-line pairs 4075 with `1160`. Both must be resolved before the engine is exposed.
+choice, and its own source says why:** nothing on the quote carries the
+tenant's commission rate, so the engine currently treats the quote's premium as
+gross commission. `orbit_partners.revshare_json` does not fill that gap — it
+holds the partner's share (`revshareFor`), the other side of the trade. The
+receivable is *not* a gap: `1100` is what `docs/19` §5.2 C's example debits,
+and the chart names it Commission Receivable; the sibling `EXT-RSHARE` pairs
+`4075` with `1160` because that is a trade receivable, a different line.
 
 So there is no user-facing partner-bind flow to test today. A tenant asking where
 it is should be told it is unshipped, not investigated as a defect.
