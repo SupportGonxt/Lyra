@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Env } from "../env.js";
 import { pullForActor, pushToActor } from "./realtime.js";
-import { appendEvent, emptyChannel, pullSince } from "./user-channel.js";
+import { appendEvent, emptyChannel, pullSince, UserChannel } from "./user-channel.js";
 
 // `realtime` was the one module with no test at all, and its engine builds a Durable Object name
 // from two strings. A name built by joining identifiers with a separator is only an identity if the
@@ -110,5 +110,49 @@ describe("the channel buffer", () => {
     expect(after[0]!.id).toBe(61);
     expect(after.at(-1)!.id).toBe(249);
     expect(after).toHaveLength(249 - 61 + 1);
+  });
+});
+
+describe("the Durable Object behind the channel", () => {
+  // The engine's functions are pure; the promise the module makes is that a reader who loses the
+  // connection and comes back still sees what was pushed while it was away. That is storage, not
+  // arithmetic, so it is asserted through the object that persists it.
+  function storage(): { ctx: never; store: Map<string, unknown> } {
+    const store = new Map<string, unknown>();
+    const ctx = {
+      storage: {
+        get: async (k: string) => store.get(k),
+        put: async (k: string, v: unknown) => {
+          store.set(k, v);
+        }
+      }
+    };
+    return { ctx: ctx as never, store };
+  }
+
+  it("numbers pushes from zero and keeps every one of them", async () => {
+    const { ctx } = storage();
+    const channel = new UserChannel(ctx, {} as never);
+    expect(await channel.push("export.ready", { id: "ex_1" }, 10)).toEqual({ id: 0 });
+    expect(await channel.push("brief.ready", { id: "br_1" }, 11)).toEqual({ id: 1 });
+    const events = await channel.pull(-1);
+    expect(events.map((e) => e.type)).toEqual(["export.ready", "brief.ready"]);
+    expect(events.map((e) => e.id)).toEqual([0, 1]);
+  });
+
+  it("still has them after the object is evicted and reloaded", async () => {
+    const { ctx, store } = storage();
+    await new UserChannel(ctx, {} as never).push("export.ready", { id: "ex_1" }, 10);
+    // A fresh instance over the same storage is what a reconnect actually meets.
+    const reloaded = new UserChannel(ctx, {} as never);
+    expect(await reloaded.pull(-1)).toHaveLength(1);
+    expect(store.get("state")).toBeDefined();
+  });
+
+  it("serves only what the reader has not seen after the reload", async () => {
+    const { ctx } = storage();
+    await new UserChannel(ctx, {} as never).push("a", {}, 1);
+    const reloaded = new UserChannel(ctx, {} as never);
+    expect(await reloaded.pull(0)).toEqual([]);
   });
 });
