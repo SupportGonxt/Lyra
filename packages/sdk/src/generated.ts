@@ -2564,8 +2564,8 @@ export interface Operations {
   "PATCH /v1/ai/budgets/{id}": Op<{ id: string }, never, AiBudgets, AiBudgets>;
   "DELETE /v1/ai/budgets/{id}": Op<{ id: string }, never, never, void>;
   "GET /v1/ai/command/proposals": Op<never, never, never, Record<string, unknown>>;
-  "POST /v1/ai/command/proposals/{id}/action": Op<{ id: string }, never, Record<string, unknown>, Record<string, unknown>>;
-  "POST /v1/ai/command/proposals/{id}/dismiss": Op<{ id: string }, never, Record<string, unknown>, Record<string, unknown>>;
+  "POST /v1/ai/command/proposals/{id}/action": Op<{ id: string }, never, never, Record<string, unknown>>;
+  "POST /v1/ai/command/proposals/{id}/dismiss": Op<{ id: string }, never, never, Record<string, unknown>>;
   "POST /v1/ai/command/runs": Op<never, never, Record<string, unknown>, Record<string, unknown>>;
   "GET /v1/ai/evals": Op<never, { limit?: number; cursor?: string; q?: string; sort?: string }, never, Page<AiEvals>>;
   "POST /v1/ai/evals": Op<never, never, AiEvals, AiEvals>;
@@ -2975,7 +2975,7 @@ export interface Operations {
   "GET /v1/dist/next-best-offers/{id}": Op<{ id: string }, never, never, DistNextBestOffers>;
   "PATCH /v1/dist/next-best-offers/{id}": Op<{ id: string }, never, DistNextBestOffers, DistNextBestOffers>;
   "POST /v1/dist/next-best-offers/{id}/decide": Op<{ id: string }, never, Record<string, unknown>, Record<string, unknown>>;
-  "POST /v1/dist/next-best-offers/{id}/surface": Op<{ id: string }, never, Record<string, unknown>, Record<string, unknown>>;
+  "POST /v1/dist/next-best-offers/{id}/surface": Op<{ id: string }, never, never, Record<string, unknown>>;
   "GET /v1/dist/offerings": Op<never, { limit?: number; cursor?: string; q?: string; sort?: string }, never, Page<DistOfferings>>;
   "POST /v1/dist/offerings": Op<never, never, DistOfferings, DistOfferings>;
   "GET /v1/dist/offerings/{id}": Op<{ id: string }, never, never, DistOfferings>;
@@ -2992,7 +2992,7 @@ export interface Operations {
   "PATCH /v1/dist/quote-requests/{id}": Op<{ id: string }, never, DistQuoteRequests, DistQuoteRequests>;
   "GET /v1/dist/quote-requests/{id}/comparison": Op<{ id: string }, never, never, Record<string, unknown>>;
   "POST /v1/dist/quote-requests/{id}/select": Op<{ id: string }, never, Record<string, unknown>, Record<string, unknown>>;
-  "POST /v1/dist/quote-requests/{id}/share": Op<{ id: string }, never, Record<string, unknown>, Record<string, unknown>>;
+  "POST /v1/dist/quote-requests/{id}/share": Op<{ id: string }, never, never, Record<string, unknown>>;
   "GET /v1/dist/quote-responses": Op<never, { limit?: number; cursor?: string; q?: string; sort?: string }, never, Page<DistQuoteResponses>>;
   "GET /v1/dist/quote-responses/{id}": Op<{ id: string }, never, never, DistQuoteResponses>;
   "POST /v1/dist/quote-responses/{id}/sale": Op<{ id: string }, never, Record<string, unknown>, Record<string, unknown>>;
@@ -3007,7 +3007,7 @@ export interface Operations {
   "GET /v1/ledger/accounts/{id}": Op<{ id: string }, never, never, LedgerAccounts>;
   "PATCH /v1/ledger/accounts/{id}": Op<{ id: string }, never, LedgerAccounts, LedgerAccounts>;
   "DELETE /v1/ledger/accounts/{id}": Op<{ id: string }, never, never, void>;
-  "POST /v1/ledger/balances/rebuild": Op<never, never, Record<string, unknown>, Record<string, unknown>>;
+  "POST /v1/ledger/balances/rebuild": Op<never, never, never, Record<string, unknown>>;
   "GET /v1/ledger/budgets": Op<never, { limit?: number; cursor?: string; q?: string; sort?: string }, never, Page<LedgerBudgets>>;
   "POST /v1/ledger/budgets": Op<never, never, LedgerBudgets, LedgerBudgets>;
   "GET /v1/ledger/budgets/{id}": Op<{ id: string }, never, never, LedgerBudgets>;
@@ -3039,7 +3039,7 @@ export interface Operations {
   "GET /v1/ledger/period/{code}": Op<{ code: string }, never, never, Record<string, unknown>>;
   "GET /v1/ledger/periods": Op<never, { limit?: number; cursor?: string; q?: string; sort?: string }, never, Page<LedgerPeriods>>;
   "POST /v1/ledger/periods/{code}/close": Op<{ code: string }, never, Record<string, unknown>, Record<string, unknown>>;
-  "POST /v1/ledger/periods/{code}/reopen": Op<{ code: string }, never, never, Record<string, unknown>>;
+  "POST /v1/ledger/periods/{code}/reopen": Op<{ code: string }, never, Record<string, unknown>, Record<string, unknown>>;
   "GET /v1/ledger/periods/{id}": Op<{ id: string }, never, never, LedgerPeriods>;
   "GET /v1/ledger/recon-matches": Op<never, { limit?: number; cursor?: string; q?: string; sort?: string }, never, Page<LedgerReconMatches>>;
   "GET /v1/ledger/recon-matches/{id}": Op<{ id: string }, never, never, LedgerReconMatches>;
@@ -3129,7 +3129,7 @@ export interface Operations {
   "GET /v1/north/briefings/{id}": Op<{ id: string }, never, never, NorthBriefings>;
   "PATCH /v1/north/briefings/{id}": Op<{ id: string }, never, NorthBriefings, NorthBriefings>;
   "GET /v1/north/briefings/{id}/grounding": Op<{ id: string }, never, never, Record<string, unknown>>;
-  "POST /v1/north/briefings/{id}/read": Op<{ id: string }, never, Record<string, unknown>, Record<string, unknown>>;
+  "POST /v1/north/briefings/{id}/read": Op<{ id: string }, never, never, Record<string, unknown>>;
   "GET /v1/north/compliance-posture": Op<never, never, never, Record<string, unknown>>;
   "GET /v1/north/data-health": Op<never, never, never, Record<string, unknown>>;
   "GET /v1/north/decisions": Op<never, { limit?: number; cursor?: string; q?: string; sort?: string }, never, Page<NorthDecisions>>;
@@ -3148,7 +3148,7 @@ export interface Operations {
   "GET /v1/north/metrics/{id}": Op<{ id: string }, never, never, NorthMetrics>;
   "PATCH /v1/north/metrics/{id}": Op<{ id: string }, never, NorthMetrics, NorthMetrics>;
   "DELETE /v1/north/metrics/{id}": Op<{ id: string }, never, never, void>;
-  "POST /v1/north/metrics/{key}/values": Op<{ key: string }, never, never, Record<string, unknown>>;
+  "POST /v1/north/metrics/{key}/values": Op<{ key: string }, never, Record<string, unknown>, Record<string, unknown>>;
   "GET /v1/north/scenarios": Op<never, { limit?: number; cursor?: string; q?: string; sort?: string }, never, Page<NorthScenarios>>;
   "POST /v1/north/scenarios": Op<never, never, NorthScenarios, NorthScenarios>;
   "GET /v1/north/scenarios/{id}": Op<{ id: string }, never, never, NorthScenarios>;

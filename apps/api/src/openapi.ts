@@ -230,7 +230,7 @@ const HAND_WRITTEN: Op[] = [
   // ADR-0124. The only unauthenticated write in the platform: the consumer door.
   { method: "post", path: "/v1/dist/public/quote-start", summary: "Start a consumer quote: captures the visitor's own consent basis and fans out to the panel, returning ranked offers with no margin", public: true, tag: "dist", requestBody: true },
   { method: "get", path: "/v1/dist/quote-requests/{id}/comparison", summary: "Ranked comparison across the responses received", permission: "dist:quote_requests:read", tag: "dist" },
-  { method: "post", path: "/v1/dist/quote-requests/{id}/share", summary: "Share the comparison with the customer over their consented channel", permission: "dist:quote_requests:share", tag: "dist", requestBody: true },
+  { method: "post", path: "/v1/dist/quote-requests/{id}/share", summary: "Share the comparison with the customer over their consented channel", permission: "dist:quote_requests:share", tag: "dist" },
   { method: "post", path: "/v1/dist/quote-requests/{id}/select", summary: "Record the quote the customer chose", permission: "dist:quote_requests:select", tag: "dist", requestBody: true },
   { method: "post", path: "/v1/dist/commission-entries/accrue", summary: "Accrue the commission split between the provider, us and the channel", permission: "dist:commissions:adjust", tag: "dist", requestBody: true },
   { method: "post", path: "/v1/dist/quote-responses/{id}/sale", summary: "Confirm the chosen quote as a sale and accrue its channel commission (ADR-0094, tenants without AXIS)", permission: "dist:commissions:adjust", tag: "dist", requestBody: true },
@@ -238,7 +238,7 @@ const HAND_WRITTEN: Op[] = [
   { method: "get", path: "/v1/dist/commission-entries/statement", summary: "Commission statement for a channel over a period", permission: "dist:commissions:read", tag: "dist" },
   { method: "get", path: "/v1/dist/channels/{id}/portal-link", summary: "The channel's own portal link — the tokened, branded page showing its book and its commission; minting it is reading the row (PORTALS-DESIGN-AND-AUDIT.md §2)", permission: "dist:channels:read", tag: "dist" },
   { method: "post", path: "/v1/dist/next-best-offers/propose", summary: "Rank cross-sell and upsell offers for a customer", permission: "dist:offers:read", tag: "dist", requestBody: true },
-  { method: "post", path: "/v1/dist/next-best-offers/{id}/surface", summary: "Record that an offer was shown, and where", permission: "dist:offers:surface", tag: "dist", requestBody: true },
+  { method: "post", path: "/v1/dist/next-best-offers/{id}/surface", summary: "Record that an offer was shown, and where", permission: "dist:offers:surface", tag: "dist" },
   { method: "post", path: "/v1/dist/next-best-offers/{id}/decide", summary: "Record the customer's decision on a surfaced offer", permission: "dist:offers:override", tag: "dist", requestBody: true },
 
   // docs/18 C5. Banking product referrals: cost-per-lead qualifies (REFERRAL-QUAL),
@@ -258,7 +258,7 @@ const HAND_WRITTEN: Op[] = [
   // documented the wrong handler.
   { method: "get", path: "/v1/ledger/period/{code}", summary: "One accounting period and its close checklist", permission: "ledger:periods:read", tag: "ledger" },
   { method: "post", path: "/v1/ledger/periods/{code}/close", summary: "Soft or hard close a period (dual control)", permission: "ledger:periods:close", tag: "ledger", requestBody: true },
-  { method: "post", path: "/v1/ledger/periods/{code}/reopen", summary: "Reopen a closed period; its own capability, always under dual control and never auto-approved", permission: "ledger:periods:reopen", tag: "ledger" },
+  { method: "post", path: "/v1/ledger/periods/{code}/reopen", summary: "Reopen a closed period; its own capability, always under dual control and never auto-approved", permission: "ledger:periods:reopen", tag: "ledger", requestBody: true },
   { method: "get", path: "/v1/ledger/year-end/{year}", summary: "The entry that would zero income and expense into retained earnings", permission: "ledger:journals:read", tag: "ledger" },
   { method: "post", path: "/v1/ledger/year-end/{year}", summary: "Post the year-end close (dual control)", permission: "ledger:periods:year_end", tag: "ledger" },
   { method: "get", path: "/v1/ledger/reports/trial-balance", summary: "Trial balance as at a moment", permission: "ledger:journals:read", tag: "ledger" },
@@ -284,7 +284,7 @@ const HAND_WRITTEN: Op[] = [
   { method: "get", path: "/v1/ledger/reports/{report}/export", summary: "Render any ledger report to xlsx, pdf, csv or json", permission: "ledger:journals:read", tag: "ledger" },
   { method: "get", path: "/v1/ledger/accounts/{code}/statement", summary: "Every line that hit one account, in order", permission: "ledger:journals:read", tag: "ledger" },
   { method: "get", path: "/v1/ledger/accounts/{code}/balance", summary: "One account's balance as at a moment", permission: "ledger:journals:read", tag: "ledger" },
-  { method: "post", path: "/v1/ledger/balances/rebuild", summary: "Rebuild cached balances from the journal lines", permission: "ledger:journals:post", tag: "ledger", requestBody: true },
+  { method: "post", path: "/v1/ledger/balances/rebuild", summary: "Rebuild cached balances from the journal lines", permission: "ledger:journals:post", tag: "ledger" },
   { method: "post", path: "/v1/ledger/recon/runs", summary: "Match an imported statement against the ledger", permission: "ledger:recon:run", tag: "ledger", requestBody: true },
   { method: "get", path: "/v1/ledger/recon/runs/{id}", summary: "One reconciliation run with its matches and exceptions", permission: "ledger:recon:read", tag: "ledger" },
   { method: "post", path: "/v1/ledger/recon/matches/{id}/decide", summary: "Confirm or reject a proposed match", permission: "ledger:recon:confirm", tag: "ledger", requestBody: true },
@@ -310,8 +310,8 @@ const HAND_WRITTEN: Op[] = [
   // ADR-0073 — the command center.
   { method: "post", path: "/v1/ai/command/runs", summary: "Run the bounded multi-round command loop; consequential tools become proposals, never executions", permission: "core:ai:invoke", tag: "ai", requestBody: true },
   { method: "get", path: "/v1/ai/command/proposals", summary: "List command-center proposals by state (default: proposed)", permission: "ai:command:read", tag: "ai" },
-  { method: "post", path: "/v1/ai/command/proposals/{id}/dismiss", summary: "Dismiss a proposal — an explicit human decision", permission: "ai:command:read", tag: "ai", requestBody: true },
-  { method: "post", path: "/v1/ai/command/proposals/{id}/action", summary: "Execute a proposal through the module's real engine path; the approval gate fires there", permission: "core:approvals:decide", tag: "ai", requestBody: true },
+  { method: "post", path: "/v1/ai/command/proposals/{id}/dismiss", summary: "Dismiss a proposal — an explicit human decision", permission: "ai:command:read", tag: "ai" },
+  { method: "post", path: "/v1/ai/command/proposals/{id}/action", summary: "Execute a proposal through the module's real engine path; the approval gate fires there", permission: "core:approvals:decide", tag: "ai" },
   // The killswitch is `pause`, not `write`: compliance may pull it mid-incident
   // without also being able to reconfigure the agent. A reason is required.
   { method: "post", path: "/v1/ai/agents/{key}/pause", summary: "Pause an agent", permission: "ai:agents:pause", tag: "ai", requestBody: true },
@@ -487,7 +487,7 @@ const HAND_WRITTEN: Op[] = [
   // pipelines, gated ahead of generic CRUD so neither accepts a fabricated body.
   { method: "post", path: "/v1/north/briefings/generate", summary: "Generate an executive briefing from live metric snapshots, numeric claims verified against the input", permission: "north:briefings:generate", tag: "north", requestBody: true },
   { method: "get", path: "/v1/north/briefings/{id}/grounding", summary: "The grounding proof behind a briefing: which facts were retrieved, coverage, contradictions and whether any sampling was used (ADR-0118)", permission: "north:briefings:read", tag: "north" },
-  { method: "post", path: "/v1/north/briefings/{id}/read", summary: "Record that the reader opened this briefing. Once per reader per briefing per UTC day, so a refresh is not a second read; audited as north.briefing.generated (J-E1)", permission: "north:briefings:read", tag: "north", requestBody: true },
+  { method: "post", path: "/v1/north/briefings/{id}/read", summary: "Record that the reader opened this briefing. Once per reader per briefing per UTC day, so a refresh is not a second read; audited as north.briefing.generated (J-E1)", permission: "north:briefings:read", tag: "north" },
   // docs/12-security-compliance.md §5: the control → evidence map, live. Gated
   // on `core:audit:read` because its reader is the person who can already read
   // the trail behind it.
@@ -567,7 +567,7 @@ const HAND_WRITTEN: Op[] = [
   { method: "post", path: "/v1/ledger/metric-pins/{id}/countersign/{side}", summary: "Countersign one side (tenant|counterparty) of a metric pin; two different seats, the counterparty's with its evidence", permission: "ledger:metric_pins:countersign", tag: "ledger", requestBody: true },
   { method: "get", path: "/v1/ledger/fx-revaluation", summary: "What a period-end FX revaluation of open foreign balances would post (docs/19 §5.3)", permission: "ledger:journals:read", tag: "ledger" },
   { method: "post", path: "/v1/ledger/fx-revaluation", summary: "Post the period-end FX revaluation; idempotent per period", permission: "ledger:journals:post", tag: "ledger" },
-  { method: "post", path: "/v1/north/metrics/{key}/values", summary: "Push grand-total values for a metric the snapshotter does not compute (docs/30 NORTH 3)", permission: "north:metrics:write", tag: "north" },
+  { method: "post", path: "/v1/north/metrics/{key}/values", summary: "Push grand-total values for a metric the snapshotter does not compute (docs/30 NORTH 3)", permission: "north:metrics:write", tag: "north", requestBody: true },
   { method: "post", path: "/v1/north/metrics/import", summary: "Import metric values from a CSV (metric,period,value); one push per metric, per-line errors", permission: "north:metrics:write", tag: "north", requestBody: true },
   { method: "post", path: "/v1/north/boardpacks/{id}/approve", summary: "Sign off a rendered board pack: review → final (docs/30 NORTH 5)", permission: "north:boardpacks:approve", tag: "north" },
   { method: "post", path: "/v1/north/boardpacks/{id}/distribute", summary: "Send an approved board pack to named people (ids or emails): one notice each and a line in its distribution log", permission: "north:boardpacks:distribute", tag: "north", requestBody: true },
