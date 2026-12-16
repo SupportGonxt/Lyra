@@ -172,6 +172,13 @@ export interface ResourceSpec {
   create?: string;
   update?: string;
   remove?: string;
+  /**
+   * The resource soft-deletes: the API registers `POST …/{id}/restore`, and the
+   * list answers `?deleted=1`. Without this the shell cannot tell a soft-delete
+   * resource from a hard-delete one, and a hard-delete resource answers 400 to
+   * that query — so the deleted view is offered only when this is true.
+   */
+  softDelete?: boolean;
   columns: readonly ColumnSpec[];
   /** Passed as `?q=`; only resources registered `searchable` in the API honour it. */
   search?: boolean;

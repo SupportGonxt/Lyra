@@ -293,6 +293,7 @@ export const analytics: WorkspaceSpec = {
     {
       key: "reports",
       api: "/v1/analytics/reports",
+      softDelete: true,
       read: "analytics:reports:read",
       recordLink: { href: "/analytics/report/{id}", labelKey: "reportBuilder" },
       // A system report cannot be edited or deleted; the API refuses, and the
