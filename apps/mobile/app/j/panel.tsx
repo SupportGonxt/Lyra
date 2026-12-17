@@ -44,7 +44,7 @@ export default function Panel() {
   const page = useLoad(
     (signal) =>
       token
-        ? queryRows(token, "scout/panel_bench", { sort: "period", order: "desc", limit: 200 }, signal)
+        ? queryRows(token, "scout/panel-bench", { sort: "period", order: "desc", limit: 200 }, signal)
         : Promise.resolve({ data: [] as Row[] }),
     [token]
   );
