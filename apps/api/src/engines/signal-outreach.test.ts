@@ -622,3 +622,137 @@ describe("the suppression floor (docs/modules/signal.md §2.2)", () => {
     expect(await recipientsFor(ctx, campaign)).toHaveLength(1);
   });
 });
+
+// ADR-0131 §3.1 / E2: record the counterfactual. `recipientsFor` is the one door a send passes
+// through, so it is where the arm is written down — for EVERY member who reaches the holdout
+// check, treated and held-out alike, with the disposition the guardrails produced. The set of
+// recipients it RETURNS must not change: this adds a durable log, it does not touch who is
+// contacted (suppression → holdout → consent → channel, in that order, all still honoured).
+describe("the assignment log (record the counterfactual)", () => {
+  const BPS = 1000;
+  const studyCtx = (): Ctx => ({
+    ...ctx,
+    policy: PolicyJson.parse({
+      autoApprove: ["signal.outreach_send"],
+      moduleConfig: { signal: { enabled: true, settings: { holdoutBps: BPS } } }
+    })
+  });
+
+  async function seedProspectMember(
+    customerId: string,
+    o: { score: number; marketing: boolean; whatsapp: boolean; suppressed?: boolean }
+  ): Promise<void> {
+    const now = ctx.now;
+    await ctx.db.insert(schema.signalProspects).values({
+      id: `psp_${customerId}`,
+      tenantId: "t_1",
+      customerId,
+      reason: "quote_expired",
+      evidenceJson: "{}",
+      score: o.score,
+      state: "open",
+      sourceRef: `qr_${customerId}`,
+      createdAt: now,
+      updatedAt: now
+    });
+    await ctx.db.insert(schema.consents).values({
+      id: `con_${customerId}`,
+      tenantId: "t_1",
+      customerId,
+      purposesJson: JSON.stringify({ marketing: o.marketing }),
+      channelOptinsJson: JSON.stringify({ email: false, sms: false, whatsapp: o.whatsapp, voice: false, push: false }),
+      source: "portal",
+      ts: now
+    });
+    if (o.suppressed) {
+      await ctx.db.insert(schema.signalAttributionEvents).values({
+        id: `ate_${customerId}`,
+        tenantId: "t_1",
+        customerId,
+        touchType: "bind",
+        channel: "meta",
+        ts: now - 86_400_000
+      });
+    }
+  }
+
+  it("logs an arm + disposition per member and returns exactly the eligible recipients", async () => {
+    await seedCampaign();
+    await ctx.db
+      .update(schema.signalAudiences)
+      .set({ definitionJson: JSON.stringify({ all: [{ field: "prospect.reason", op: "eq", value: "quote_expired" }] }) })
+      .where(eq(schema.signalAudiences.id, "aud_1"));
+
+    // Deterministic ids: one the study holds out, four it treats — found by the same hash the
+    // sender and the readout use, so the test pins behaviour rather than betting on a bucket.
+    const salt = holdoutSalt("t_1");
+    let h = 0;
+    let holdId = `cus_h${h}`;
+    while (!isHeldOut(holdId, salt, BPS)) {
+      h += 1;
+      holdId = `cus_h${h}`;
+    }
+    const treatedIds: string[] = [];
+    for (let i = 0; treatedIds.length < 4; i += 1) {
+      const id = `cus_t${i}`;
+      if (id !== holdId && !isHeldOut(id, salt, BPS)) treatedIds.push(id);
+    }
+    const [suppId, noconsId, nochanId, eligId] = treatedIds as [string, string, string, string];
+
+    await seedProspectMember(holdId, { score: 95, marketing: true, whatsapp: true });
+    await seedProspectMember(suppId, { score: 90, marketing: true, whatsapp: true, suppressed: true });
+    await seedProspectMember(noconsId, { score: 85, marketing: false, whatsapp: true });
+    await seedProspectMember(nochanId, { score: 80, marketing: true, whatsapp: false });
+    await seedProspectMember(eligId, { score: 75, marketing: true, whatsapp: true });
+
+    const out = await recipientsFor(studyCtx(), { id: "cmp_1", name: "x", audienceId: "aud_1" });
+    // (a) behaviour unchanged: exactly the one eligible recipient, on whatsapp, no address.
+    expect(out).toEqual([{ customerId: eligId, channel: "whatsapp", address: null }]);
+
+    // (b) one assignment row per member, carrying the arm and disposition the decision produced.
+    const rows = await ctx.db.select().from(schema.signalHoldoutAssignments);
+    expect(rows).toHaveLength(5);
+    const byCustomer = new Map(rows.map((r) => [r.customerId, r]));
+    const expectRow = (id: string, arm: string, disposition: string): void => {
+      const r = byCustomer.get(id)!;
+      expect(r.arm).toBe(arm);
+      expect(r.disposition).toBe(disposition);
+      expect(r.holdoutBps).toBe(BPS);
+      expect(r.saltVersion).toBe(salt);
+      expect(r.reason).toBe("quote_expired");
+      expect(r.audienceId).toBe("aud_1");
+      expect(r.campaignId).toBe("cmp_1");
+      expect(r.productId).toBeNull();
+      expect(r.channelId).toBeNull();
+      expect(r.ts).toBe(ctx.now);
+    };
+    expectRow(holdId, "holdout", "held_out");
+    expectRow(suppId, "treated", "skipped_suppressed");
+    expectRow(noconsId, "treated", "skipped_no_consent");
+    expectRow(nochanId, "treated", "skipped_no_channel");
+    expectRow(eligId, "treated", "eligible");
+  });
+
+  it("still logs every member when the study is off (bps=0), all treated", async () => {
+    await seedCampaign(); // default ctx.policy has no holdoutBps → bps 0 → nobody held out
+    const out = await recipientsFor(ctx, { id: "cmp_1", name: "x", audienceId: "aud_1" });
+    expect(out).toHaveLength(1); // cus_1 is eligible (tag audience, whatsapp, marketing)
+    const rows = await ctx.db.select().from(schema.signalHoldoutAssignments);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.customerId).toBe("cus_1");
+    expect(rows[0]!.arm).toBe("treated");
+    expect(rows[0]!.disposition).toBe("eligible");
+    expect(rows[0]!.holdoutBps).toBe(0);
+  });
+
+  it("records a null reason for a tag-derived audience (no prospect to name it)", async () => {
+    await seedCampaign(); // default rule: tagsJson contains prospect; member cus_1 has no prospect row
+    await recipientsFor(studyCtx(), { id: "cmp_1", name: "x", audienceId: "aud_1" });
+    const rows = await ctx.db.select().from(schema.signalHoldoutAssignments);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.customerId).toBe("cus_1");
+    expect(rows[0]!.reason).toBeNull();
+    expect(rows[0]!.holdoutBps).toBe(BPS);
+    expect(rows[0]!.arm).toBe(isHeldOut("cus_1", holdoutSalt("t_1"), BPS) ? "holdout" : "treated");
+  });
+});

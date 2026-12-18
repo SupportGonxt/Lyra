@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { schema as dbSchema } from "@lyra/db";
 import type { Ctx } from "./context.js";
 import {
   RECOMMENDED_HOLDOUT_BPS,
@@ -212,5 +213,175 @@ describe("incrementalityFor", () => {
     );
     // 400 people is 200 short of a verdict on one arm at 10%, so it refuses.
     expect(readout.verdict).toBe("underpowered");
+  });
+});
+
+// ADR-0131 §3.5: the segment readout reads the DURABLE assignment log (drift-free), joins the same
+// ITT conversion truth, and feeds the estimator UNTOUCHED. It must (a) refuse a verdict below the
+// floor, (b) prove lift above it, (c) never mix arms across a `holdoutBps` change, and (d) fall
+// back to the drift-exposed recompute — labelled as such — when the log is empty (pre-deploy).
+describe("segmentIncrementalityFor", () => {
+  const NOW = 1_700_000_000_000;
+  const SINCE = NOW - 86_400_000;
+  const UNTIL = NOW + 1;
+  const BPS = 1000;
+
+  async function setup() {
+    const { createClient } = await import("@libsql/client");
+    const { drizzle } = await import("drizzle-orm/libsql");
+    const { readFileSync, readdirSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const { schema } = await import("@lyra/db");
+    const { segmentIncrementalityFor } = await import("./signal-incrementality.js");
+    const migrations = join(import.meta.dirname, "..", "..", "db", "migrations");
+    const client = createClient({ url: ":memory:" });
+    for (const s of readdirSync(migrations)
+      .filter((f) => f.endsWith(".sql"))
+      .sort()
+      .flatMap((f) => readFileSync(join(migrations, f), "utf8").split("--> statement-breakpoint"))
+      .map((s) => s.trim())
+      .filter(Boolean)) {
+      await client.execute(s);
+    }
+    const ctx = {
+      db: drizzle(client),
+      tenantId: "t_1",
+      actor: { kind: "system", id: "scheduler", tenantId: "t_1", grants: [] },
+      requestId: "req_1",
+      now: NOW,
+      locale: "en",
+      policy: { autonomyDefault: "suggest", autoApprove: [] } as never,
+      entitlements: {} as never
+    } as unknown as Ctx;
+    return { ctx, schema, segmentIncrementalityFor };
+  }
+
+  /** Seed `count` distinct-customer assignment rows for one arm; the first `converted` get a bind. */
+  async function seedArm(
+    ctx: Ctx,
+    schema: typeof dbSchema,
+    o: { arm: "treated" | "holdout"; count: number; converted: number; prefix: string; reason?: string | null; holdoutBps?: number }
+  ): Promise<void> {
+    const bps = o.holdoutBps ?? BPS;
+    const customers = Array.from({ length: o.count }, (_, i) => `${o.prefix}_${i}`);
+    const asg = customers.map((customerId, i) => ({
+      id: `asg_${o.prefix}_${i}`,
+      tenantId: "t_1",
+      customerId,
+      campaignId: "cmp_1",
+      audienceId: "aud_1",
+      reason: o.reason ?? null,
+      productId: null,
+      channelId: null,
+      arm: o.arm,
+      disposition: o.arm === "holdout" ? "held_out" : "eligible",
+      holdoutBps: bps,
+      saltVersion: holdoutSalt("t_1"),
+      ts: NOW - 1000
+    }));
+    for (let i = 0; i < asg.length; i += 20) {
+      await ctx.db.insert(schema.signalHoldoutAssignments).values(asg.slice(i, i + 20) as never);
+    }
+    const conv = customers.slice(0, o.converted).map((customerId, i) => ({
+      id: `qr_${o.prefix}_${i}`,
+      tenantId: "t_1",
+      customerId,
+      channelId: "ch_1",
+      productId: "pr_1",
+      inputsJson: "{}",
+      currency: "AED",
+      state: "converted",
+      createdAt: NOW - 1000,
+      updatedAt: NOW - 1000
+    }));
+    for (let i = 0; i < conv.length; i += 20) {
+      await ctx.db.insert(schema.distQuoteRequests).values(conv.slice(i, i + 20) as never);
+    }
+  }
+
+  it("refuses a verdict below the floor, from the log, and says what it would need", async () => {
+    const { ctx, schema, segmentIncrementalityFor } = await setup();
+    await seedArm(ctx, schema, { arm: "treated", count: 100, converted: 20, prefix: "u_t" });
+    await seedArm(ctx, schema, { arm: "holdout", count: 100, converted: 4, prefix: "u_h" });
+    const cells = await segmentIncrementalityFor(ctx, SINCE, UNTIL, BPS, "global");
+    const g = cells.get("global")!;
+    expect(g.source).toBe("log");
+    expect(g.verdict).toBe("underpowered");
+    expect(g.neededPerArm).toBe(MIN_PER_ARM - 100);
+    expect(g.treated.eligible).toBe(100);
+    expect(g.treated.converted).toBe(20);
+    expect(g.holdout.eligible).toBe(100);
+    expect(g.holdout.converted).toBe(4);
+  });
+
+  it("proves lift above the floor with a significant treated>holdout difference", async () => {
+    const { ctx, schema, segmentIncrementalityFor } = await setup();
+    // 250/arm, 20% vs 4% → z ≈ 5.5, well past 1.96.
+    await seedArm(ctx, schema, { arm: "treated", count: 250, converted: 50, prefix: "p_t" });
+    await seedArm(ctx, schema, { arm: "holdout", count: 250, converted: 10, prefix: "p_h" });
+    const cells = await segmentIncrementalityFor(ctx, SINCE, UNTIL, BPS, "global");
+    const g = cells.get("global")!;
+    expect(g.source).toBe("log");
+    expect(g.verdict).toBe("lift_proven");
+    expect(g.neededPerArm).toBeNull();
+    expect(g.zScore).toBeGreaterThan(Z_CRITICAL);
+  });
+
+  it("never mixes arms across a holdoutBps change — a drifted query reads a different study", async () => {
+    const { ctx, schema, segmentIncrementalityFor } = await setup();
+    await seedArm(ctx, schema, { arm: "treated", count: 300, converted: 60, prefix: "d_t", holdoutBps: 1000 });
+    await seedArm(ctx, schema, { arm: "holdout", count: 300, converted: 6, prefix: "d_h", holdoutBps: 1000 });
+    // The study as written (bps=1000) reads from the log.
+    const atWritten = (await segmentIncrementalityFor(ctx, SINCE, UNTIL, 1000, "global")).get("global")!;
+    expect(atWritten.source).toBe("log");
+    expect(atWritten.treated.eligible).toBe(300);
+    // A query at a bps nobody was assigned under finds no log rows for that study, so it must NOT
+    // reuse the bps=1000 arms — it falls back to the drift-exposed recompute and says so.
+    const atDrift = (await segmentIncrementalityFor(ctx, SINCE, UNTIL, 2000, "global")).get("global")!;
+    expect(atDrift.source).toBe("recomputed");
+    expect(atDrift.treated.eligible).not.toBe(300);
+  });
+
+  it("falls back to the recompute, labelled, when the log is empty (pre-deploy history)", async () => {
+    const { ctx, schema, segmentIncrementalityFor } = await setup();
+    // No assignment rows at all; only demand. The recompute splits demand by isHeldOut, exactly as
+    // incrementalityFor does, and is labelled drift-exposed.
+    const conv = Array.from({ length: 100 }, (_, i) => ({
+      id: `qr_${i}`,
+      tenantId: "t_1",
+      customerId: `cus_${i}`,
+      channelId: "ch_1",
+      productId: "pr_1",
+      inputsJson: "{}",
+      currency: "AED",
+      state: i % 2 === 0 ? "converted" : "quoting",
+      createdAt: NOW - 1000,
+      updatedAt: NOW - 1000
+    }));
+    for (let i = 0; i < conv.length; i += 50) {
+      await ctx.db.insert(schema.distQuoteRequests).values(conv.slice(i, i + 50) as never);
+    }
+    const cells = await segmentIncrementalityFor(ctx, SINCE, UNTIL, BPS, "global");
+    const g = cells.get("global")!;
+    expect(g.source).toBe("recomputed");
+    expect(g.treated.eligible + g.holdout.eligible).toBe(100);
+  });
+
+  it("segments the log by prospect reason, one cell per reason, arms kept apart", async () => {
+    const { ctx, schema, segmentIncrementalityFor } = await setup();
+    await seedArm(ctx, schema, { arm: "treated", count: 120, converted: 24, prefix: "r_t", reason: "quote_expired" });
+    await seedArm(ctx, schema, { arm: "holdout", count: 120, converted: 6, prefix: "r_h", reason: "quote_expired" });
+    await seedArm(ctx, schema, { arm: "treated", count: 30, converted: 3, prefix: "n_t", reason: "no_policy" });
+    const cells = await segmentIncrementalityFor(ctx, SINCE, UNTIL, BPS, "reason");
+    expect(cells.has("quote_expired")).toBe(true);
+    const qe = cells.get("quote_expired")!;
+    expect(qe.source).toBe("log");
+    expect(qe.treated.eligible).toBe(120);
+    expect(qe.holdout.eligible).toBe(120);
+    expect(qe.verdict).toBe("underpowered"); // 120/arm is below the 200 floor
+    const np = cells.get("no_policy")!;
+    expect(np.treated.eligible).toBe(30);
+    expect(np.holdout.eligible).toBe(0); // no holdout seeded for this reason
+    expect(np.verdict).toBe("no_holdout");
   });
 });

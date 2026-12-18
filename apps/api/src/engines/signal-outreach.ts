@@ -132,32 +132,103 @@ export async function recipientsFor(ctx: Ctx, campaign: OutreachCampaign): Promi
   }
   const consentByCustomer = new Map(consents.map((c) => [c.customerId, c]));
 
+  // The reason each member is a prospect right now, recorded beside the arm so the readout can
+  // segment without a migration (ADR-0131 §3.1). One scoped query, chunked like the consent read
+  // above; a customer may carry several prospect rows, so the highest score wins, ties broken by
+  // customerId for a deterministic pick. A non-prospect audience leaves the map empty → reason null.
+  const reasonByCustomer = new Map<string, string>();
+  for (let i = 0; i < members.length; i += CHUNK) {
+    const rows = await ctx.db
+      .select({
+        customerId: schema.signalProspects.customerId,
+        reason: schema.signalProspects.reason,
+        score: schema.signalProspects.score
+      })
+      .from(schema.signalProspects)
+      .where(
+        and(
+          eq(schema.signalProspects.tenantId, ctx.tenantId),
+          inArray(schema.signalProspects.customerId, members.slice(i, i + CHUNK))
+        )
+      )
+      .orderBy(desc(schema.signalProspects.score), schema.signalProspects.customerId);
+    for (const r of rows) {
+      if (!reasonByCustomer.has(r.customerId)) reasonByCustomer.set(r.customerId, r.reason);
+    }
+  }
+
   const out: Recipient[] = [];
+  // Every member who reaches the holdout check is written to the durable assignment log — treated
+  // and held-out alike — and the arm is a pure hash, so it is computable even for a member the
+  // floor suppresses. The recipient set this returns is UNCHANGED: the log records the decision,
+  // it does not make one. Disposition precedence mirrors the sender's skip order exactly.
+  const assignments: (typeof schema.signalHoldoutAssignments.$inferInsert)[] = [];
   for (const customerId of members) {
-    if (floor.byCustomer.has(customerId)) continue;
-    if (isHeldOut(customerId, salt, holdoutBps)) continue;
+    const arm = isHeldOut(customerId, salt, holdoutBps) ? "holdout" : "treated";
     const consent = consentByCustomer.get(customerId);
-    if (!consent) continue;
     let purposes: { marketing?: boolean } = {};
     let channels: Record<string, boolean> = {};
-    try {
-      purposes = JSON.parse(consent.purposesJson) as { marketing?: boolean };
-      channels = JSON.parse(consent.channelOptinsJson) as Record<string, boolean>;
-    } catch {
-      continue;
+    let consented = false;
+    if (consent) {
+      try {
+        purposes = JSON.parse(consent.purposesJson) as { marketing?: boolean };
+        channels = JSON.parse(consent.channelOptinsJson) as Record<string, boolean>;
+        consented = purposes.marketing === true;
+      } catch {
+        consented = false; // an unreadable consent row is no consent at all
+      }
     }
-    if (purposes.marketing !== true) continue;
-    // Preference order: WhatsApp dominates response rates in the Gulf, then
-    // SMS, then email. The first opted-in channel wins; the runtime gate
-    // re-checks before anything is sent.
-    const channel = (["whatsapp", "sms", "email"] as const).find((c) => channels[c] === true);
-    if (!channel) continue;
-    out.push({ customerId, channel, address: null });
+    // Preference order: WhatsApp dominates response rates in the Gulf, then SMS, then email. The
+    // first opted-in channel wins; the runtime gate re-checks before anything is sent.
+    const channel = consented
+      ? (["whatsapp", "sms", "email"] as const).find((c) => channels[c] === true)
+      : undefined;
+    // The floor is checked FIRST so it wins over held_out, matching the order the sender has
+    // always used; then holdout, then consent (missing / unreadable / marketing not granted), then
+    // channel.
+    const disposition = floor.byCustomer.has(customerId)
+      ? "skipped_suppressed"
+      : arm === "holdout"
+        ? "held_out"
+        : !consented
+          ? "skipped_no_consent"
+          : !channel
+            ? "skipped_no_channel"
+            : "eligible";
+
+    assignments.push({
+      id: newId("asg", ctx.now),
+      tenantId: ctx.tenantId,
+      customerId,
+      campaignId: campaign.id,
+      audienceId: campaign.audienceId,
+      reason: reasonByCustomer.get(customerId) ?? null,
+      productId: null,
+      channelId: null,
+      arm,
+      disposition,
+      holdoutBps,
+      saltVersion: salt,
+      ts: ctx.now
+    });
+
+    if (channel && disposition === "eligible") out.push({ customerId, channel, address: null });
   }
+
+  // Batched insert AFTER the loop and BEFORE the return, so the log is written whether or not the
+  // sweep that called this goes on to send (ITT: assignment ≠ delivery — a later send failure must
+  // not roll back the counterfactual). Chunked to stay under D1's 100-parameter-per-statement limit
+  // (13 columns × 7 rows = 91), mirroring the consent read above and the lookalike insert.
+  for (let i = 0; i < assignments.length; i += ASSIGN_CHUNK) {
+    await ctx.db.insert(schema.signalHoldoutAssignments).values(assignments.slice(i, i + ASSIGN_CHUNK));
+  }
+
   return out;
 }
 
 const CHUNK = 90;
+// 13 columns per assignment row × 7 = 91 bound parameters, under D1's 100-per-statement limit.
+const ASSIGN_CHUNK = 7;
 const PAGE = 500;
 // The value-weight median is a statistic over the tenant's sized prospects,
 // not a census: a bounded, deterministic sample keeps it cheap, and a median

@@ -265,3 +265,117 @@ export async function incrementalityFor(
   }
   return incrementalityReadout(treated, holdout);
 }
+
+/** The dimension a segment readout is cut on. `reason` first; `product_channel` as volume allows. */
+export type SegmentKey = "reason" | "product_channel" | "global";
+
+/**
+ * An incrementality readout that also says where its arms came from: `"log"` is the durable
+ * assignment record (drift-free — the arm was written when the person reached the holdout check);
+ * `"recomputed"` is the `isHeldOut` fallback over demand rows (drift-exposed — a later config
+ * change re-splits history). The distinction is the whole point of recording the counterfactual,
+ * so it rides on every cell rather than being inferred.
+ */
+export interface SegmentReadout extends IncrementalityReadout {
+  readonly source: "log" | "recomputed";
+}
+
+/**
+ * Incrementality cut by segment, from the DURABLE assignment log (ADR-0131,
+ * docs/specs/acquisition-uplift-design.md §3.5).
+ *
+ * `incrementalityFor` recomputes arms by re-hashing demand rows — correct only while the study
+ * config never changes, and global. This reads the arm that was written down at decision time, so
+ * it survives a `holdoutBps` change and cuts by the dimensions recorded alongside the arm. The
+ * estimator (`incrementalityReadout`) is fed untouched: same floor, same z-test, same honest
+ * verdicts. It never fabricates a cell — an empty or thin segment yields the estimator's own
+ * `underpowered` / `no_holdout` / `no_demand`.
+ *
+ * Two rules keep it honest:
+ *
+ * 1. **Only the same study is combined.** Rows carry the `holdoutBps` in force when they were
+ *    written; a query at a different bps finds no rows for that study and falls back to the
+ *    recompute, labelled. A config change starts a new study; its arms are never mixed with the
+ *    old one's.
+ * 2. **ITT counts people, not log rows.** The sender re-records a member every sweep, so counting
+ *    rows would inflate `n` with non-independent observations and manufacture significance. Each
+ *    randomised person is counted once per (segment, arm); the conversion join is the same ITT
+ *    truth `incrementalityFor` uses.
+ */
+export async function segmentIncrementalityFor(
+  ctx: Ctx,
+  since: number,
+  until: number,
+  holdoutBps: number,
+  segment: SegmentKey
+): Promise<Map<string, SegmentReadout>> {
+  const assignments = await ctx.db
+    .select()
+    .from(schema.signalHoldoutAssignments)
+    .where(
+      and(
+        eq(schema.signalHoldoutAssignments.tenantId, ctx.tenantId),
+        gte(schema.signalHoldoutAssignments.ts, since),
+        lt(schema.signalHoldoutAssignments.ts, until),
+        eq(schema.signalHoldoutAssignments.holdoutBps, holdoutBps)
+      )
+    );
+
+  // Pre-deploy history has no durable arm. Fall back to the drift-exposed recompute and label it.
+  // Only the global study is recomputable: `reason` and `product_channel` are decision-time
+  // dimensions the demand rows never carried, so there is no honest per-segment recompute.
+  if (assignments.length === 0) {
+    if (segment !== "global") return new Map();
+    const recomputed = await incrementalityFor(ctx, since, until, holdoutBps);
+    return new Map([["global", { ...recomputed, source: "recomputed" }]]);
+  }
+
+  // The conversion truth: distinct customers with a converted quote request in the window — the
+  // same bind definition `incrementalityFor` and `segmentValue` rank on.
+  const convertedRows = await ctx.db
+    .select({ customerId: schema.distQuoteRequests.customerId })
+    .from(schema.distQuoteRequests)
+    .where(
+      and(
+        eq(schema.distQuoteRequests.tenantId, ctx.tenantId),
+        eq(schema.distQuoteRequests.state, "converted"),
+        gte(schema.distQuoteRequests.createdAt, since),
+        lt(schema.distQuoteRequests.createdAt, until)
+      )
+    );
+  const converted = new Set<string>();
+  for (const r of convertedRows) if (r.customerId) converted.add(r.customerId);
+
+  // Distinct people per (segmentValue, arm).
+  const cells = new Map<string, { treated: Set<string>; holdout: Set<string> }>();
+  for (const row of assignments) {
+    if (row.arm !== "treated" && row.arm !== "holdout") continue;
+    const key =
+      segment === "global"
+        ? "global"
+        : segment === "reason"
+          ? row.reason
+          : row.productId && row.channelId
+            ? `${row.productId}:${row.channelId}`
+            : null;
+    if (key === null) continue;
+    let cell = cells.get(key);
+    if (!cell) {
+      cell = { treated: new Set(), holdout: new Set() };
+      cells.set(key, cell);
+    }
+    cell[row.arm].add(row.customerId);
+  }
+
+  const out = new Map<string, SegmentReadout>();
+  for (const [key, cell] of cells) {
+    const treatedConverted = [...cell.treated].filter((id) => converted.has(id)).length;
+    const holdoutConverted = [...cell.holdout].filter((id) => converted.has(id)).length;
+    const readout = incrementalityReadout(
+      { eligible: cell.treated.size, converted: treatedConverted },
+      { eligible: cell.holdout.size, converted: holdoutConverted }
+    );
+    out.set(key, { ...readout, source: "log" });
+  }
+  return out;
+}

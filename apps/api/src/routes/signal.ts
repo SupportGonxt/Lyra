@@ -21,7 +21,7 @@ import { experimentReadout } from "../engines/signal-experiment.js";
 import { forwardDemand } from "../engines/signal-forward-demand.js";
 import { segmentValue } from "../engines/signal-segment-value.js";
 import { latentDemand } from "../engines/signal-latent-demand.js";
-import { incrementalityFor, holdoutBpsConfigured } from "@lyra/core";
+import { incrementalityFor, holdoutBpsConfigured, moduleSettings, segmentIncrementalityFor } from "@lyra/core";
 import { publishCreative } from "../engines/signal-publish.js";
 import { aeoAssistants, aeoWeeks, latestCitations, openerFor as aeoOpener } from "../engines/signal-aeo-monitor.js";
 import { gatherNext, suggestNext } from "../engines/signal-next.js";
@@ -461,8 +461,24 @@ signalRoutes.get("/incrementality/readout", async (c) => {
   const days = Number.isInteger(asked) && asked <= 730 && asked >= 1 ? asked : 90;
   const until = Date.now();
   const since = until - days * 86_400_000;
+  // The bps the study is actually running comes from the tenant's config — the same source the
+  // sender reads — so the readout measures the real holdout. The query parameter stays an explicit
+  // override for a one-off "what if" read. Reading it ONLY from the query (as before) meant the UI,
+  // which never sends it, always resolved bps 0 and returned a permanent, misleading `no_holdout`.
   const raw = c.req.query("holdoutBps");
-  const bps = holdoutBpsConfigured(raw === undefined ? undefined : Number(raw));
+  const settings = moduleSettings(ctx.policy, "signal").settings;
+  const configured = typeof settings["holdoutBps"] === "number" ? (settings["holdoutBps"] as number) : undefined;
+  const bps = holdoutBpsConfigured(raw !== undefined ? Number(raw) : configured);
+  // Optional segment cut, served from the durable assignment log (ADR-0131 §3.5). Absent → the
+  // single global readout, byte-for-byte the shape this endpoint has always returned.
+  const segment = c.req.query("segment");
+  if (segment === "reason" || segment === "product_channel" || segment === "global") {
+    const cells = await segmentIncrementalityFor(ctx, since, until, bps, segment);
+    return c.json({ segment, cells: [...cells].map(([key, readout]) => ({ key, ...readout })) });
+  }
+  if (segment !== undefined) {
+    throw badRequest("segment must be one of reason, product_channel, global", { segment: "unknown" });
+  }
   return c.json(await incrementalityFor(ctx, since, until, bps));
 });
 
