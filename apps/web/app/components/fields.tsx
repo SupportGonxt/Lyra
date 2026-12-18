@@ -77,6 +77,10 @@ export interface CellProps {
 }
 
 export function Cell({ column, row, locale, label, resolved = {} }: CellProps) {
+  // Unconditional hook call, the same discipline FieldInput below documents:
+  // a money cell whose row carries no currency column still needs the
+  // tenant's functional currency.
+  const inherited = useUiCurrency();
   const value = row[column.name];
   if (value === null || value === undefined || value === "") {
     return <span className="text-subtle">—</span>;
@@ -84,7 +88,11 @@ export function Cell({ column, row, locale, label, resolved = {} }: CellProps) {
 
   switch (column.type) {
     case "money": {
-      const currency = column.currencyFrom ? String(row[column.currencyFrom] ?? "") : "";
+      // The row's own currency if it states one, else the tenant's — the rule
+      // the form side has always applied (moneyCurrency). A column that names
+      // currencyFrom keeps its per-row currency: a book of many currencies is
+      // not the tenant's currency.
+      const currency = (column.currencyFrom ? String(row[column.currencyFrom] ?? "") : "") || inherited;
       // A number with no currency beside it is not money (docs/22 §5.1).
       if (!currency) return <span className="tabular-nums">{String(value)}</span>;
       return <Money amountMinor={Number(value)} currency={currency} locale={locale} />;

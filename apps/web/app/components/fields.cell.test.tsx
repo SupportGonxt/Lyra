@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { UiCurrencyProvider } from "@lyra/ui";
 import { Cell, measure, readable } from "./fields";
 import type { ColumnSpec } from "../modules/spec";
 
@@ -127,5 +128,54 @@ describe("measure", () => {
 
   it("says nothing rather than NaN", () => {
     expect(measure(Number.NaN, "count", "", "en")).toBe("—");
+  });
+});
+
+// ADR-0130: a money cell whose row carries no currency column is still money —
+// it is stated in the tenant's functional currency, exactly what the form side
+// has always done (`moneyCurrency`: the row's own if it states one, else the
+// tenant's). Before this, the read side printed raw minor units under the
+// label, and docs/22 §5.1 is explicit that a number with no currency beside it
+// is not money.
+describe("Cell on money with no currency column on the row", () => {
+  const moneyCell = (currencyProvider?: string) => {
+    const cell = (
+      <Cell
+        column={{ name: "estAnnualPremiumMinor", type: "money" }}
+        row={{ estAnnualPremiumMinor: 487_000 }}
+        locale="en"
+        label={(key) => key}
+        resolved={{}}
+      />
+    );
+    return renderToStaticMarkup(
+      currencyProvider ? <UiCurrencyProvider currency={currencyProvider}>{cell}</UiCurrencyProvider> : cell
+    );
+  };
+
+  it("reads in the tenant's currency instead of printing minor units", () => {
+    const markup = moneyCell();
+    expect(markup).toContain("4,870");
+    expect(markup).not.toContain("487000");
+  });
+
+  it("follows the tenant the provider names, not a hardcoded default", () => {
+    expect(moneyCell("SAR")).toContain("SAR");
+  });
+
+  it("still lets a row that states its own currency win", () => {
+    const markup = renderToStaticMarkup(
+      <UiCurrencyProvider currency="SAR">
+        <Cell
+          column={{ name: "valueMinor", type: "money", currencyFrom: "currency" }}
+          row={{ valueMinor: 487_000, currency: "AED" }}
+          locale="en"
+          label={(key) => key}
+          resolved={{}}
+        />
+      </UiCurrencyProvider>
+    );
+    expect(markup).toContain("AED");
+    expect(markup).not.toContain("SAR");
   });
 });

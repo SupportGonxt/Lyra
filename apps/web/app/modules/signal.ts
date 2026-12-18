@@ -43,6 +43,7 @@ export const signal: WorkspaceSpec = {
       prospects: "Prospects",
       responses: "Responses",
       score: "Score",
+      estAnnualPremiumMinor: "Est. annual premium",
       evidenceJson: "Why",
       sourceRef: "From",
       outreachId: "Send",
@@ -190,6 +191,7 @@ export const signal: WorkspaceSpec = {
       prospects: "العملاء المرتقبون",
       responses: "الاستجابات",
       score: "الدرجة",
+      estAnnualPremiumMinor: "القسط السنوي التقديري",
       evidenceJson: "السبب",
       sourceRef: "المصدر",
       outreachId: "الرسالة",
@@ -586,6 +588,10 @@ export const signal: WorkspaceSpec = {
         { name: "customerId", type: "text" },
         { name: "reason", type: "text", badge: true },
         { name: "score", type: "number", sortable: true },
+        // No currencyFrom: a prospect carries no currency column of its own, so
+        // the money cell reads in the tenant's functional currency (ADR-0130).
+        // Null is an unsized need — the cell renders its own em dash.
+        { name: "estAnnualPremiumMinor", type: "money" },
         { name: "state", type: "text", badge: true },
         { name: "evidenceJson", type: "json" },
         { name: "updatedAt", type: "datetime", sortable: true }
