@@ -122,7 +122,16 @@ Reviewer · SIGNAL Module Admin · Developer (pixel/feeds).
   two years ago outranking every fresh lead is a ranking the evidence cannot
   carry. `churn_risk` is never decayed — that is ORBIT's model on its own time
   base, and running it through a half-life here would invent a model SIGNAL
-  does not have.
+  does not have. A prospect's **value** is sized the same way its score is
+  earned — from the fact that raised it (ADR-0130). The event carries the
+  money: a lapsed shop's best premium (`dist.quote.expired`), a churning
+  policy's premium (`orbit.renewal.due`), into `est_annual_premium_minor`; a
+  fact that carried no money leaves the prospect honestly **unsized** rather
+  than guessed at, and `valueBasis` in the evidence says which. The sweep sends
+  up to a cap per tick, so the order is the targeting: prospects rank by intent
+  × value — the score weighted by the sized premium against the tenant's
+  median, clamped to 0.5–2× so one huge estimate cannot starve everyone else
+  and an unsized need is neither helped nor hurt by the missing figure.
 
 ### 2.3 Budget autopilot
 - Daily loop: marginal CAC/LTV per channel×campaign → reallocation proposals;
