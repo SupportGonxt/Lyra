@@ -21,7 +21,10 @@ interface Op {
 }
 
 /** Endpoints that are not generated CRUD. Kept beside the routers they describe. */
-const HAND_WRITTEN: Op[] = [
+// Exported for registry-contract.test.ts: a registry verb under one of these
+// paths is dead twice over (the custom router mounts first, the doc entry is
+// overwritten last), so the guard needs the list to prove none exists.
+export const HAND_WRITTEN: Op[] = [
   { method: "post", path: "/v1/auth/login", summary: "Password login, returns a session cookie", tag: "auth", requestBody: true, public: true },
   { method: "post", path: "/v1/auth/logout", summary: "End the current session", tag: "auth", public: true },
   // Marked public because they run against a session that has deliberately not
