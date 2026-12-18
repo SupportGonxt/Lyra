@@ -23,6 +23,7 @@ import { MemoryPanel } from "../components/memory-panel";
 import { workspaceFor } from "../modules";
 import {
   bodyFrom,
+  deleteConfirmKey,
   labelsFor,
   optionWords,
   recordLinkList,
@@ -262,12 +263,13 @@ export default function Record() {
       {canDelete ? (
         <Form className="border-t border-border pt-4" method="post">
           <input type="hidden" name="intent" value="delete" />
-          {/* Soft delete, but it still leaves the actor's view — ask once. */}
+          {/* Consequential either way — ask once, and promise restore only
+              where the API registers one (spec.ts's deleteConfirmKey). */}
           <ConfirmButton
             type="submit"
             variant="danger"
             size="sm"
-            message={t("common.deleteConfirm")}
+            message={t(deleteConfirmKey(tab))}
           >
             {t("common.delete")}
           </ConfirmButton>
