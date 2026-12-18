@@ -89,6 +89,10 @@ export async function bindGroup(
       policyId: policy.id,
       customerId: policy.customerId,
       providerId: policy.providerId,
+      // E4b (ADR-0131 §3.3): carry productId/channelId so SIGNAL can size holdings
+      // from the wire — the single-bind path (routes/axis.ts) already does. Additive.
+      channelId: policy.channelId,
+      productId: policy.productId,
       premiumMinor: policy.premiumMinor,
       grossMinor: policy.grossMinor,
       currency: policy.currency,

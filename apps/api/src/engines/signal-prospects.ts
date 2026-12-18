@@ -79,6 +79,39 @@ function sizedMinor(v: unknown): number | null {
 }
 
 /**
+ * A product's line, from core_products — core-owned, so rule-6-exempt (SIGNAL may
+ * read it directly; it is the platform's shared catalogue, not another module's
+ * private fact). Null when unknown, which callers treat as "cannot tell", never
+ * as "not held".
+ */
+async function productLine(ctx: Ctx, productId: string): Promise<string | null> {
+  const [p] = await ctx.db
+    .select({ line: schema.products.line })
+    .from(schema.products)
+    .where(and(eq(schema.products.tenantId, ctx.tenantId), eq(schema.products.id, productId)));
+  return p?.line ?? null;
+}
+
+/**
+ * Does this customer already hold a policy on this line? Read from SIGNAL's own
+ * event-sourced holdings ledger (signal_customer_holdings), never from AXIS — the
+ * wallet is built forward from facts on the wire (ADR-0131 §3.2, CLAUDE.md rule 6).
+ */
+async function holdsLine(ctx: Ctx, customerId: string, line: string): Promise<boolean> {
+  const [h] = await ctx.db
+    .select({ id: schema.signalCustomerHoldings.id })
+    .from(schema.signalCustomerHoldings)
+    .where(
+      and(
+        eq(schema.signalCustomerHoldings.tenantId, ctx.tenantId),
+        eq(schema.signalCustomerHoldings.customerId, customerId),
+        eq(schema.signalCustomerHoldings.line, line)
+      )
+    );
+  return h !== undefined;
+}
+
+/**
  * The median of the sized values, or null when nothing is sized — no median,
  * no value weighting, and the ranking falls back to intent alone rather than
  * dividing by an invented figure. An even count takes the mean of the two
@@ -157,20 +190,30 @@ export async function onProspectSignal(ctx: Ctx, e: Envelope): Promise<void> {
     case "dist.quote.expired": {
       const customerId = str("customerId");
       if (!customerId) return; // anonymous shop: nobody identified
+      const productId = str("productId");
       // The lapsed shop's best premium rode the event (dist-quote-expiry.ts);
       // a panel that never priced it leaves the need unsized, honestly.
-      const est = sizedMinor(d.bestPremiumMinor);
+      const bestPremiumMinor = sizedMinor(d.bestPremiumMinor);
+      // Whitespace (E4c, ADR-0131 §3.4): a revealed-wanted line the customer
+      // ALREADY holds is served, not whitespace, so a fresh quote for it must not
+      // raise an acquisition prospect's value. Holdings are SIGNAL's own ledger
+      // (rule 6) — read it, never AXIS. No product or no line → cannot tell →
+      // size from the fact as before (ADR-0130 behaviour preserved).
+      const line = productId ? await productLine(ctx, productId) : null;
+      const heldLine = line ? await holdsLine(ctx, customerId, line) : false;
+      const est = heldLine ? null : bestPremiumMinor;
       await upsert(
         ctx,
         customerId,
         "quote_expired",
         PROSPECT_PRIOR.quote_expired,
         {
-          productId: str("productId"),
+          productId,
           expiredAt: e.ts,
           scoreBasis: "prior" satisfies ProspectScoreBasis,
           scorePrior: PROSPECT_PRIOR.quote_expired,
-          valueBasis: (est === null ? "unsized" : "fact") satisfies ProspectValueBasis
+          valueBasis: (est === null ? "unsized" : "fact") satisfies ProspectValueBasis,
+          ...(heldLine ? { heldLine: true } : {})
         },
         str("quoteRequestId"),
         est
@@ -222,7 +265,41 @@ export async function onProspectSignal(ctx: Ctx, e: Envelope): Promise<void> {
     }
     case "axis.policy.issued": {
       const customerId = str("customerId");
-      if (customerId) await setState(ctx, customerId, "converted", ["open", "contacted", "responded"]);
+      if (!customerId) return;
+      // A bind flips any live prospect to converted (ADR-0091)...
+      await setState(ctx, customerId, "converted", ["open", "contacted", "responded"]);
+      // ...and records the holding the policy represents (E4a, ADR-0131 §3.2/§3.4):
+      // the wallet ledger is built forward from the facts on the wire, never by
+      // reading AXIS and never backfilled over policies bound before this existed.
+      const productId = str("productId");
+      if (!productId) return; // a holding with no product is not a line
+      const line = await productLine(ctx, productId);
+      const premiumMinor = sizedMinor(d.premiumMinor);
+      const currency = str("currency");
+      const policyRef = str("policyId");
+      await ctx.db
+        .insert(schema.signalCustomerHoldings)
+        .values({
+          id: newId("hold", ctx.now),
+          tenantId: ctx.tenantId,
+          customerId,
+          productId,
+          line,
+          premiumMinor,
+          currency,
+          policyRef,
+          updatedAt: ctx.now
+        })
+        .onConflictDoUpdate({
+          target: [
+            schema.signalCustomerHoldings.tenantId,
+            schema.signalCustomerHoldings.customerId,
+            schema.signalCustomerHoldings.productId
+          ],
+          // Fresh fact wins, including a null premium (a re-issue the panel never
+          // priced is unsized now) — mirrors the prospect upsert discipline.
+          set: { line, premiumMinor, currency, policyRef, updatedAt: ctx.now }
+        });
       return;
     }
     case "core.consent.updated": {

@@ -153,6 +153,98 @@ describe("onProspectSignal", () => {
     await onProspectSignal(ctx, event("core.customers.created", { id: "d" }));
     expect(await prospectCounts(ctx)).toEqual({ quote_expired: 3, no_policy: 1 });
   });
+
+  // E4a (ADR-0131 §3.2): a policy issue records the holding it represents — the
+  // wallet ledger built forward from facts on the wire (never by reading AXIS,
+  // never backfilled). A re-issue upserts; an issue with no product is not a line.
+  it("records the holding a policy issue carries, upserts a re-issue, ignores one with no product", async () => {
+    await ctx.db.insert(schema.products).values({
+      id: "prd_motor",
+      tenantId: "t_1",
+      line: "motor",
+      nameJson: "{}",
+      createdAt: NOW,
+      updatedAt: NOW
+    });
+    await onProspectSignal(
+      ctx,
+      event("axis.policy.issued", { customerId: "cus_1", productId: "prd_motor", premiumMinor: 487_000, currency: "AED", policyId: "pol_1" })
+    );
+    const rows = await ctx.db.select().from(schema.signalCustomerHoldings);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ customerId: "cus_1", productId: "prd_motor", line: "motor", premiumMinor: 487_000, currency: "AED", policyRef: "pol_1" });
+
+    // A second issue for the same product upserts: one row, fresh fact wins.
+    await onProspectSignal(
+      ctx,
+      event("axis.policy.issued", { customerId: "cus_1", productId: "prd_motor", premiumMinor: 512_000, currency: "AED", policyId: "pol_2" })
+    );
+    const after = await ctx.db.select().from(schema.signalCustomerHoldings);
+    expect(after).toHaveLength(1);
+    expect(after[0]).toMatchObject({ premiumMinor: 512_000, policyRef: "pol_2" });
+
+    // An issue with no product records no holding (a holding with no product is not a line).
+    await onProspectSignal(ctx, event("axis.policy.issued", { customerId: "cus_3", premiumMinor: 100, currency: "AED", policyId: "pol_3" }));
+    const cus3 = await ctx.db
+      .select()
+      .from(schema.signalCustomerHoldings)
+      .where(eq(schema.signalCustomerHoldings.customerId, "cus_3"));
+    expect(cus3).toEqual([]);
+  });
+
+  it("still converts a live prospect on a policy issue that carries no product", async () => {
+    await onProspectSignal(ctx, event("dist.quote.expired", { quoteRequestId: "qr", customerId: "cus_2", productId: "prd_motor" }));
+    await onProspectSignal(ctx, event("axis.policy.issued", { customerId: "cus_2", premiumMinor: 100, currency: "AED", policyId: "pol_3" }));
+    const [p] = (await prospects()).filter((r) => r.customerId === "cus_2");
+    expect(p!.state).toBe("converted");
+    expect(
+      await ctx.db.select().from(schema.signalCustomerHoldings).where(eq(schema.signalCustomerHoldings.customerId, "cus_2"))
+    ).toEqual([]);
+  });
+
+  // E4c (ADR-0131 §3.4): a revealed-wanted line the customer ALREADY holds is
+  // served, not whitespace, so it must not raise an acquisition prospect's value.
+  it("sizes a quote on an unheld line as whitespace, and an already-held line as not", async () => {
+    await ctx.db.insert(schema.products).values({
+      id: "prd_motor",
+      tenantId: "t_1",
+      line: "motor",
+      nameJson: "{}",
+      createdAt: NOW,
+      updatedAt: NOW
+    });
+
+    // (a) Not held → whitespace → sized from the fact the quote carried.
+    await onProspectSignal(
+      ctx,
+      event("dist.quote.expired", { quoteRequestId: "qr_a", customerId: "cus_a", productId: "prd_motor", bestPremiumMinor: 487_000 })
+    );
+    const [a] = (await prospects()).filter((r) => r.customerId === "cus_a");
+    expect(a!.estAnnualPremiumMinor).toBe(487_000);
+    expect(JSON.parse(a!.evidenceJson).valueBasis).toBe("fact");
+
+    // (b) Already held on that line → served, not whitespace → unsized, evidence notes it.
+    await ctx.db.insert(schema.signalCustomerHoldings).values({
+      id: "hold_1",
+      tenantId: "t_1",
+      customerId: "cus_b",
+      productId: "prd_motor",
+      line: "motor",
+      premiumMinor: 487_000,
+      currency: "AED",
+      policyRef: "pol_1",
+      updatedAt: NOW
+    });
+    await onProspectSignal(
+      ctx,
+      event("dist.quote.expired", { quoteRequestId: "qr_b", customerId: "cus_b", productId: "prd_motor", bestPremiumMinor: 487_000 })
+    );
+    const [b] = (await prospects()).filter((r) => r.customerId === "cus_b");
+    expect(b!.estAnnualPremiumMinor).toBeNull();
+    const ev = JSON.parse(b!.evidenceJson);
+    expect(ev.valueBasis).toBe("unsized");
+    expect(ev.heldLine).toBe(true);
+  });
 });
 
 async function sent(id: string, opts: { campaignId?: string; customerId?: string; conversationId?: string; ts?: number } = {}) {

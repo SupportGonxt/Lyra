@@ -157,6 +157,12 @@ describe("AXIS bind-group (docs/superpowers/specs/2026-08-16-revenue-lines-full-
 
     const events = await database.select().from(schema.eventOutbox).where(eq(schema.eventOutbox.type, "axis.policy.issued"));
     expect(events.some((e) => e.envelopeJson.includes(out.policy.id))).toBe(true);
+    // E4b (ADR-0131 §3.3): the group-bind twin carries productId/channelId like
+    // the single-bind path, so SIGNAL sizes holdings from the wire, not AXIS.
+    const issued = events.map((e) => JSON.parse(e.envelopeJson)).find((env) => env.data?.policyId === out.policy.id);
+    expect(issued).toBeTruthy();
+    expect(issued.data.productId).toBe(out.policy.productId);
+    expect(issued.data.channelId).toBe(out.policy.channelId ?? null); // this fixture policy has no channel
   });
 
   it("posts a broker fee with no approval gate", async () => {

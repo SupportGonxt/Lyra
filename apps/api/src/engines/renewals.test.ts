@@ -146,6 +146,7 @@ describe("sweepRenewals term dedupe", () => {
       tenantId: ctx.tenantId,
       customerId: "cu_1",
       providerId: "prov_1",
+      productId: "prd_motor",
       policyNo: "P-1",
       startAt: ctx.now - 345 * DAY,
       endAt: ctx.now + 20 * DAY,
@@ -218,6 +219,9 @@ describe("sweepRenewals term dedupe", () => {
     // The premium rides for the same reason (ADR-0130): SIGNAL sizes the
     // prospect's value from facts on the wire, never from AXIS's tables.
     expect(envelope.data.premiumMinor).toBe(100_00);
+    // E4b (ADR-0131 §3.3): productId rides too, so SIGNAL can resolve the line
+    // and tell whitespace from an already-held line — additively, N-1 safe.
+    expect(envelope.data.productId).toBe("prd_motor");
   });
 });
 
