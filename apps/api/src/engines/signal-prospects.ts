@@ -64,13 +64,41 @@ export function priorScoreAt(reason: (typeof PROSPECT_REASONS)[number], ageDays:
 /** How the score was arrived at, carried into the prospect's evidence so a rank is explainable. */
 export type ProspectScoreBasis = "prior" | "model";
 
+/**
+ * How the value estimate was arrived at, carried beside the scoreBasis in the
+ * same evidence (ADR-0130). `fact` means the event that raised the prospect
+ * carried the money — the expired shop's best premium, the churning policy's
+ * premium. `unsized` means it did not, and nothing was invented to fill the
+ * gap: a guess would rank on a number no fact stands behind.
+ */
+export type ProspectValueBasis = "fact" | "unsized";
+
+/** A money figure an event's fact carried: a positive safe integer of minor units, or nothing. */
+function sizedMinor(v: unknown): number | null {
+  return typeof v === "number" && Number.isSafeInteger(v) && v > 0 ? v : null;
+}
+
+/**
+ * The median of the sized values, or null when nothing is sized — no median,
+ * no value weighting, and the ranking falls back to intent alone rather than
+ * dividing by an invented figure. An even count takes the mean of the two
+ * middles, floored to stay an integer of minor units.
+ */
+export function medianMinor(values: readonly number[]): number | null {
+  if (!values.length) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = sorted.length >> 1;
+  return sorted.length % 2 === 1 ? sorted[mid]! : Math.floor((sorted[mid - 1]! + sorted[mid]!) / 2);
+}
+
 async function upsert(
   ctx: Ctx,
   customerId: string,
   reason: ProspectReason,
   score: number,
   evidence: Record<string, unknown>,
-  sourceRef: string | null
+  sourceRef: string | null,
+  estAnnualPremiumMinor: number | null
 ): Promise<void> {
   await ctx.db
     .insert(schema.signalProspects)
@@ -81,6 +109,7 @@ async function upsert(
       reason,
       evidenceJson: JSON.stringify(evidence),
       score,
+      estAnnualPremiumMinor,
       state: "open",
       sourceRef,
       createdAt: ctx.now,
@@ -93,6 +122,10 @@ async function upsert(
       set: {
         evidenceJson: JSON.stringify(evidence),
         score,
+        // The fresh fact wins, including when it carried no money: a lapsed
+        // shop the panel never priced is unsized now, whatever the last one
+        // was worth (ADR-0130).
+        estAnnualPremiumMinor,
         sourceRef,
         state: sql`case when ${schema.signalProspects.state} = 'suppressed' then 'suppressed' else 'open' end`,
         updatedAt: ctx.now
@@ -124,13 +157,23 @@ export async function onProspectSignal(ctx: Ctx, e: Envelope): Promise<void> {
     case "dist.quote.expired": {
       const customerId = str("customerId");
       if (!customerId) return; // anonymous shop: nobody identified
+      // The lapsed shop's best premium rode the event (dist-quote-expiry.ts);
+      // a panel that never priced it leaves the need unsized, honestly.
+      const est = sizedMinor(d.bestPremiumMinor);
       await upsert(
         ctx,
         customerId,
         "quote_expired",
         PROSPECT_PRIOR.quote_expired,
-        { productId: str("productId"), expiredAt: e.ts, scoreBasis: "prior" satisfies ProspectScoreBasis, scorePrior: PROSPECT_PRIOR.quote_expired },
-        str("quoteRequestId")
+        {
+          productId: str("productId"),
+          expiredAt: e.ts,
+          scoreBasis: "prior" satisfies ProspectScoreBasis,
+          scorePrior: PROSPECT_PRIOR.quote_expired,
+          valueBasis: (est === null ? "unsized" : "fact") satisfies ProspectValueBasis
+        },
+        str("quoteRequestId"),
+        est
       );
       return;
     }
@@ -140,18 +183,38 @@ export async function onProspectSignal(ctx: Ctx, e: Envelope): Promise<void> {
       if (!customerId || score === null || score < (ctx.policy.signalChurnProspectFloor ?? CHURN_PROSPECT_FLOOR)) return;
       // The score is orbit's own model output, not a prior — recorded as such so the two kinds
       // of number on this table are distinguishable after the fact.
-      await upsert(ctx, customerId, "churn_risk", score, { expiryAt: d.expiryAt ?? null, scoreBasis: "model" satisfies ProspectScoreBasis }, str("policyRef"));
+      const est = sizedMinor(d.premiumMinor);
+      await upsert(
+        ctx,
+        customerId,
+        "churn_risk",
+        score,
+        {
+          expiryAt: d.expiryAt ?? null,
+          scoreBasis: "model" satisfies ProspectScoreBasis,
+          valueBasis: (est === null ? "unsized" : "fact") satisfies ProspectValueBasis
+        },
+        str("policyRef"),
+        est
+      );
       return;
     }
     case "core.customers.created": {
       const customerId = str("id");
       if (customerId) {
+        // Nobody has priced this need yet and CLAUDE.md rule 6 forbids sizing
+        // it from another module's tables: unsized until a fact says otherwise.
         await upsert(
           ctx,
           customerId,
           "no_policy",
           PROSPECT_PRIOR.no_policy,
-          { scoreBasis: "prior" satisfies ProspectScoreBasis, scorePrior: PROSPECT_PRIOR.no_policy },
+          {
+            scoreBasis: "prior" satisfies ProspectScoreBasis,
+            scorePrior: PROSPECT_PRIOR.no_policy,
+            valueBasis: "unsized" satisfies ProspectValueBasis
+          },
+          null,
           null
         );
       }

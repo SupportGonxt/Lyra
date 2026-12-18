@@ -392,6 +392,59 @@ describe("prospect-sourced audiences", () => {
     expect(await recipientsFor(ctx, { id: "cmp_1", name: "x", audienceId: "aud_1" })).toEqual([]);
   });
 
+  // ADR-0130: the sweep sends up to a cap per tick, so the order IS the
+  // targeting. The prospect branch ranks by intent × value — the score
+  // weighted by the prospect's sized premium, clamped to 0.5–2× around the
+  // tenant's median — instead of by id order, so a capped tick spends on the
+  // most valuable identified need first.
+  it("ranks the capped sweep by intent × value, not by id order", async () => {
+    await prospectAudience({ all: [{ field: "prospect.reason", op: "eq", value: "quote_expired" }] });
+    // psp_1 arrives unsized from the helper; size it at what will be the median.
+    await ctx.db.update(schema.signalProspects).set({ estAnnualPremiumMinor: 100_000 }).where(eq(schema.signalProspects.id, "psp_1"));
+    // Sized values [50k, 100k, 400k] → median 100k → weights: ≥ 2×median clamps
+    // to 2.0, ≤ ½×median clamps to 0.5, unsized stays 1.0 — the absence of data
+    // neither helps nor hurts. Composites: cus_2 60×2=120, cus_4 90×1=90,
+    // cus_1 70×1=70, cus_3 65×0.5=32.5.
+    const extra = [
+      { n: 2, score: 60, est: 400_000 },
+      { n: 3, score: 65, est: 50_000 },
+      { n: 4, score: 90, est: null }
+    ];
+    for (const e of extra) {
+      await ctx.db.insert(schema.customers).values({
+        id: `cus_${e.n}`,
+        tenantId: "t_1",
+        nameJson: "{}",
+        tagsJson: JSON.stringify([]),
+        createdAt: ctx.now,
+        updatedAt: ctx.now
+      });
+      await ctx.db.insert(schema.consents).values({
+        id: `con_${e.n}`,
+        tenantId: "t_1",
+        customerId: `cus_${e.n}`,
+        purposesJson: JSON.stringify({ marketing: true }),
+        channelOptinsJson: JSON.stringify({ whatsapp: true }),
+        source: "portal",
+        ts: ctx.now
+      });
+      await ctx.db.insert(schema.signalProspects).values({
+        id: `psp_${e.n}`,
+        tenantId: "t_1",
+        customerId: `cus_${e.n}`,
+        reason: "quote_expired",
+        evidenceJson: "{}",
+        score: e.score,
+        estAnnualPremiumMinor: e.est,
+        state: "open",
+        createdAt: ctx.now,
+        updatedAt: ctx.now
+      });
+    }
+    const recipients = await recipientsFor(ctx, { id: "cmp_1", name: "x", audienceId: "aud_1" });
+    expect(recipients.map((r) => r.customerId)).toEqual(["cus_2", "cus_4", "cus_1", "cus_3"]);
+  });
+
   it("resolves beyond the old 500 cap", async () => {
     await seedCampaign();
     const rows = Array.from({ length: 620 }, (_, i) => i);

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { PolicyJson, EntitlementsJson, schema } from "@lyra/db";
 import { permissionsForRole, type Ctx, type Envelope } from "@lyra/core";
-import { CHURN_PROSPECT_FLOOR, decayProspectScores, onProspectSignal, priorScoreAt, prospectCounts } from "./signal-prospects.js";
+import { CHURN_PROSPECT_FLOOR, decayProspectScores, medianMinor, onProspectSignal, priorScoreAt, prospectCounts } from "./signal-prospects.js";
 import { onResponseSignal, responseRollup } from "./signal-responses.js";
 import { Hono } from "hono";
 import { onError } from "../mw.js";
@@ -94,6 +94,51 @@ describe("onProspectSignal", () => {
     const rows = await prospects();
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ sourceRef: "qr_2", state: "open" });
+  });
+
+  // ADR-0130: what the identified need is worth, sized from the fact that
+  // raised it — the event carries the money (CLAUDE.md rule 6: prospects are
+  // filled from events, never by reading the other module's tables), and a
+  // fact that carried no money leaves the prospect honestly unsized.
+  it("sizes an expired quote from the best premium the panel gave it", async () => {
+    await onProspectSignal(
+      ctx,
+      event("dist.quote.expired", { quoteRequestId: "qr_1", customerId: "cus_1", productId: "prd_motor", bestPremiumMinor: 487_000 })
+    );
+    const [p] = await prospects();
+    expect(p).toMatchObject({ estAnnualPremiumMinor: 487_000 });
+    expect(JSON.parse(p!.evidenceJson)).toMatchObject({ valueBasis: "fact" });
+  });
+
+  it("sizes a churn risk from the churning policy's premium", async () => {
+    await onProspectSignal(ctx, event("orbit.renewal.due", { customerId: "cus_high", policyRef: "pol_2", churnScore: 82, premiumMinor: 310_000 }));
+    const [p] = await prospects();
+    expect(p).toMatchObject({ estAnnualPremiumMinor: 310_000 });
+    expect(JSON.parse(p!.evidenceJson)).toMatchObject({ valueBasis: "fact" });
+  });
+
+  it("leaves a fact that carried no money unsized rather than guessing", async () => {
+    await onProspectSignal(ctx, event("dist.quote.expired", { quoteRequestId: "qr_1", customerId: "cus_1", productId: "p" }));
+    await onProspectSignal(ctx, event("core.customers.created", { id: "cus_2" }));
+    const rows = await prospects();
+    expect(rows.map((r) => r.estAnnualPremiumMinor)).toEqual([null, null]);
+    expect(rows.map((r) => (JSON.parse(r.evidenceJson) as { valueBasis: string }).valueBasis)).toEqual(["unsized", "unsized"]);
+  });
+
+  it("re-sizes on a fresh fact, and a fresh fact with no money returns it to unsized", async () => {
+    await onProspectSignal(ctx, event("dist.quote.expired", { quoteRequestId: "qr_1", customerId: "cus_1", productId: "p", bestPremiumMinor: 487_000 }));
+    await onProspectSignal(ctx, event("dist.quote.expired", { quoteRequestId: "qr_2", customerId: "cus_1", productId: "p", bestPremiumMinor: 512_000 }));
+    expect((await prospects())[0]).toMatchObject({ estAnnualPremiumMinor: 512_000 });
+    await onProspectSignal(ctx, event("dist.quote.expired", { quoteRequestId: "qr_3", customerId: "cus_1", productId: "p" }));
+    const [p] = await prospects();
+    expect(p!.estAnnualPremiumMinor).toBeNull();
+    expect(JSON.parse(p!.evidenceJson)).toMatchObject({ valueBasis: "unsized" });
+  });
+
+  it("takes the median of the sized values, and null when nothing is sized", () => {
+    expect(medianMinor([300, 100, 200])).toBe(200);
+    expect(medianMinor([100, 200, 300, 400])).toBe(250);
+    expect(medianMinor([])).toBeNull();
   });
 
   it("suppresses on withdrawn marketing consent, and a later signal does not reopen it", async () => {

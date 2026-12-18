@@ -215,6 +215,9 @@ describe("sweepRenewals term dedupe", () => {
     expect(envelope.data).toMatchObject({ policyRef: "pol_1", customerId: "cu_1", expiryAt: ctx.now + 20 * DAY });
     // SIGNAL's churn-risk prospects hear the score here, not by reading ORBIT (ADR-0091).
     expect(envelope.data.churnScore).toBe(row!.churnScore);
+    // The premium rides for the same reason (ADR-0130): SIGNAL sizes the
+    // prospect's value from facts on the wire, never from AXIS's tables.
+    expect(envelope.data.premiumMinor).toBe(100_00);
   });
 });
 

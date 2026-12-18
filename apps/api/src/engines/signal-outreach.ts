@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, inArray, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { id as newId, schema } from "@lyra/db";
 import {
   assertChannel,
@@ -17,7 +17,7 @@ import { promptNouns, type Gateway, type PromptNouns } from "@lyra/model-gateway
 import { recordTouch } from "./signal-attribution.js";
 import { currentPurposes, suppressedCustomerIds } from "./signal-consent.js";
 import { suppressionFloor } from "./signal-suppression.js";
-import { markProspectsContacted } from "./signal-prospects.js";
+import { markProspectsContacted, medianMinor } from "./signal-prospects.js";
 import { recordResponse } from "./signal-responses.js";
 
 // The send half of the publish loop (docs/27: "Content generation without the
@@ -159,6 +159,10 @@ export async function recipientsFor(ctx: Ctx, campaign: OutreachCampaign): Promi
 
 const CHUNK = 90;
 const PAGE = 500;
+// The value-weight median is a statistic over the tenant's sized prospects,
+// not a census: a bounded, deterministic sample keeps it cheap, and a median
+// moves by nothing worth ranking on past a few thousand figures.
+const VALUE_SAMPLE = 5_000;
 
 type Leaf = { field: string; op: string; value: unknown };
 
@@ -230,6 +234,29 @@ export async function audienceMemberIds(ctx: Ctx, audienceId: string): Promise<s
   const reason = leaves.find((l) => l.field === "prospect.reason");
   if (reason) {
     const floor = leaves.find((l) => l.field === "prospect.score")?.value as number | undefined;
+    const open = and(eq(schema.signalProspects.tenantId, ctx.tenantId), inArray(schema.signalProspects.state, ["open", "contacted"]));
+    // ADR-0130: the sweep sends up to a cap per tick, so the order IS the
+    // targeting. Rank prospects by intent × value — the score weighted by the
+    // prospect's sized annual premium against the tenant's median, clamped to
+    // 0.5–2× so one huge estimate cannot starve everyone else and an unsized
+    // prospect is neither helped nor hurt by the missing figure. The median is
+    // tenant-wide across reasons, so weights mean the same thing in every
+    // campaign the tick's global cap reaches. Nothing sized anywhere → no
+    // median → the rank falls back to intent alone.
+    const sized = await ctx.db
+      .select({ est: schema.signalProspects.estAnnualPremiumMinor })
+      .from(schema.signalProspects)
+      .where(and(open, isNotNull(schema.signalProspects.estAnnualPremiumMinor)))
+      .orderBy(schema.signalProspects.customerId)
+      .limit(VALUE_SAMPLE);
+    const median = medianMinor(sized.map((s) => s.est!));
+    const rank = median
+      ? sql`${schema.signalProspects.score} * (case
+          when ${schema.signalProspects.estAnnualPremiumMinor} is null then 1.0
+          when ${schema.signalProspects.estAnnualPremiumMinor} >= ${median * 2} then 2.0
+          when ${schema.signalProspects.estAnnualPremiumMinor} * 2 <= ${median} then 0.5
+          else ${schema.signalProspects.estAnnualPremiumMinor} * 1.0 / ${median} end)`
+      : schema.signalProspects.score;
     sets.push(
       await paged((offset) =>
         ctx.db
@@ -237,13 +264,12 @@ export async function audienceMemberIds(ctx: Ctx, audienceId: string): Promise<s
           .from(schema.signalProspects)
           .where(
             and(
-              eq(schema.signalProspects.tenantId, ctx.tenantId),
+              open,
               eq(schema.signalProspects.reason, reason.value as string),
-              inArray(schema.signalProspects.state, ["open", "contacted"]),
               floor === undefined ? undefined : gte(schema.signalProspects.score, floor)
             )
           )
-          .orderBy(schema.signalProspects.customerId)
+          .orderBy(desc(rank), schema.signalProspects.customerId)
           .limit(PAGE)
           .offset(offset)
       )

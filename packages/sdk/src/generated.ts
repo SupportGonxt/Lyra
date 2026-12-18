@@ -2493,6 +2493,7 @@ export interface SignalProspects {
   reason: string;
   evidenceJson?: string;
   score?: number;
+  estAnnualPremiumMinor?: number;
   state?: string;
   sourceRef?: string;
   createdAt?: number;

@@ -274,6 +274,15 @@ export const prospects = sqliteTable(
     /** What the model may say about why: the event's own facts, nothing more. */
     evidenceJson: text("evidence_json").notNull().default("{}"),
     score: integer("score").notNull().default(0), // 0-100
+    /**
+     * What the identified need is worth a year, in minor units of the tenant's
+     * currency — sized from the fact that raised the prospect (the expired
+     * quote's best premium, the churning policy's premium), never invented:
+     * null is unsized, and `valueBasis` in evidenceJson says which. The
+     * acquisition sweep ranks on score × a weight clamped around this
+     * (signal-outreach.ts audienceMemberIds).
+     */
+    estAnnualPremiumMinor: integer("est_annual_premium_minor"),
     state: text("state").notNull().default("open"),
     sourceRef: text("source_ref"), // the row the event was about
     createdAt: integer("created_at").notNull(),
