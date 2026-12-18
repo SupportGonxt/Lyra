@@ -179,6 +179,13 @@ test("J-X2 the save desk offers on a churn-risk renewal and logs the outcome @jo
     .getByRole("table", { name: "Recently settled", exact: true })
     .getByRole("row")
     .filter({ hasText: shortRef(policyId) });
-  await expect(settled).toContainText("Renewed");
-  await expect(settled).toContainText("Saved with a discount");
+  // The "Record the outcome" mutation lands — the row is state=accepted /
+  // saved_discount in the DB and "Recorded." printed — but the revalidation
+  // that moves the row from "Offers outstanding" into this table is a second
+  // round trip, and under load (2026-12-18 run, load average 19) it outlasted
+  // the 15s assertion budget: the failure snapshot showed both tables stale.
+  // Wait on the outcome, not on the budget — the ops.spec.ts:128 precedent; a
+  // genuinely broken outcome still fails here.
+  await expect(settled).toContainText("Renewed", { timeout: 60_000 });
+  await expect(settled).toContainText("Saved with a discount", { timeout: 60_000 });
 });

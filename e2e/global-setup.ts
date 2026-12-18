@@ -5,7 +5,7 @@ import { makeLibsqlDb } from "@lyra/db/libsql";
 import type { CoreDb } from "@lyra/core";
 import { dayKey } from "@lyra/core";
 import { resyncSystemRolePermissions } from "@lyra/core/seed";
-import { approvals, distNextBestOffers, northBriefings, signalBudgetMoves, tenants, users } from "@lyra/db/schema";
+import { approvals, distNextBestOffers, northBriefings, orbitConversations, orbitRenewals, scoutClusters, scoutWhitespaces, signalBudgetMoves, tenants, users } from "@lyra/db/schema";
 import { and, eq, like } from "drizzle-orm";
 import { API_ORIGIN, DB_PATH, FILES_DIR, LIBSQL_URL } from "./env.js";
 
@@ -103,6 +103,49 @@ export default async function globalSetup(): Promise<void> {
           .where(and(eq(northBriefings.date, latestDate), eq(northBriefings.audience, "exec")));
       }
     }
+
+    // feedback-portal.spec.ts's J-C2 rates the one closed conversation the
+    // seed leaves unrated (seed/orbit.ts's conv.awaitingRating, externalRef
+    // wa:971501234567:driver); the portal route 409s once csat is set
+    // (routes/portal.ts:1190), so on a reused DB there is nothing left to
+    // rate. Blank exactly that row — every other closed thread carries a
+    // seeded csat the /orbit/analytics averages are asserted against.
+    await db
+      .update(orbitConversations)
+      .set({ csat: null })
+      .where(eq(orbitConversations.externalRef, "wa:971501234567:driver"));
+
+    // orbit-journeys.spec.ts's J-C3 expects /orbit/renewals to hold exactly
+    // the row its own sweep raises. The seed leaves the table empty and the
+    // sweeps are idempotent per policy and window (engines/renewals.ts:174's
+    // stable ids), but prior runs' closed and do-not-contact rows stay in the
+    // list, so a reused DB shows 2 and toHaveCount(1) fails (§64.5 run 2).
+    // Empty is the seed-faithful state; whatever the policy book implies, the
+    // runs' own sweeps re-raise.
+    await db.delete(orbitRenewals);
+
+    // scout-commentary.spec.ts's J-P1 hops the seeded "EV motor cover"
+    // whitespace from validating to validated through a scout.whitespace_promote
+    // approval. A reused DB breaks it twice over: the row is already validated
+    // (the hop is a 409 by design — WHITESPACE_TRANSITIONS has no validated
+    // self-hop) and approvals.ts's gate() spends nothing while a prior
+    // approved decision for the same subject sits inside APPROVAL_TTL_MS
+    // (24h), so "Queued for approval" never appears (§64.5 run 2). Restore the
+    // seeded row and drop every approval the policy raised. The handover's
+    // campaign draft deliberately stays: it accumulates one per run and J-P1
+    // reads the studio list with .first() — deleting campaigns would mean
+    // walking their briefs/variants FK chain for no assertion's sake.
+    const evMotor = await db
+      .select({ id: scoutClusters.id })
+      .from(scoutClusters)
+      .where(eq(scoutClusters.theme, "EV motor cover"));
+    if (evMotor[0]) {
+      await db
+        .update(scoutWhitespaces)
+        .set({ status: "validating", owner: "tariq.mansour", promotedAt: Date.now() - 12 * 24 * 60 * 60 * 1000 })
+        .where(eq(scoutWhitespaces.clusterId, evMotor[0].id));
+    }
+    await db.delete(approvals).where(eq(approvals.policyKey, "scout.whitespace_promote"));
 
     // core_roles.permissions_json is a snapshot taken at seed time, so a
     // permission added to a role in rbac.ts (e.g. ADR-0054) never reaches a
