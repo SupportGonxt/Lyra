@@ -79,6 +79,7 @@ and do not pick.
 | [0128](ADR-0128-a-contract-records-the-market-it-was-placed-in.md) | A contract records the market it was placed in | accepted |
 | [0129](ADR-0129-residency-is-either-load-bearing-or-not-implied.md) | Residency: make `dbBinding` load-bearing, or stop implying it | **proposed** |
 | [0130](ADR-0130-acquisition-ranks-on-the-money-the-fact-carried.md) | Acquisition ranks on the money the fact carried | accepted |
+| [0131](ADR-0131-record-the-counterfactual-then-rank-on-uplift.md) | Record the counterfactual, then rank acquisition on measured uplift | proposed |
 
 *(0032–0124 are not indexed here; the table stopped being maintained at 0031.)*
 

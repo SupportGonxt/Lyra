@@ -94,9 +94,13 @@ Reviewer · SIGNAL Module Admin · Developer (pixel/feeds).
   everyone who asked for a quote in the window, split by the assignment
   function, not by who a message reached. Counting only people the sender chose
   to contact would compare targeting against targeting and call it lift.
-  Assignment is a hash of tenant salt and customer id: deterministic, never
-  stored, so the exclusion at send time and the readout cannot drift, and a
-  redeploy does not reshuffle the control group. The study is **off unless a
+  Assignment is a hash of tenant salt and customer id: deterministic, so the exclusion at send time and the readout cannot drift, and
+  a redeploy does not reshuffle the control group. ADR-0131 now also *records*
+  each assignment (append-only `signal_holdout_assignments`: arm, eligibility
+  disposition, segment dims, and the `holdoutBps`/salt in force at decision
+  time), so the readout slices **per segment** without re-deriving the hash and
+  the counterfactual survives a change of send policy — the hash stays the source
+  of truth, the log records it. The study is **off unless a
   tenant configures `holdoutBps`** — silently withholding a tenth of every
   audience is a change the sender could not distinguish from a delivery bug —
   and is capped at half, because a majority-control study measures the absence
