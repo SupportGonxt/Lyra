@@ -219,6 +219,8 @@ interface ResourceCall {
   where: string;
   helper: string;
   resource: string;
+  /** The literal `sort:` key in the options argument, when there is one. */
+  sort?: string | undefined;
 }
 
 /** Every listRows/queryRows/getRow call whose resource argument is a literal. */
@@ -231,8 +233,17 @@ function resourceCalls(file: string, source: string): ResourceCall[] {
     const text = second.text.trim();
     const quoted = /^"([^"]+)"$/.exec(text);
     if (!quoted) continue; // the generic screens pass the nav-derived variable
+    // The options argument, when the call has one: its literal `sort:` key is
+    // part of the contract too — the list engine resolves it as a bare table
+    // property and silently falls back to the default order when it misses
+    // (apps/api/src/crud.ts:349), quietly reordering the screen.
+    let sort: string | undefined;
+    if (source.charAt(second.end) === ",") {
+      const third = readArg(source, skipSpace(source, second.end + 1)).text;
+      sort = /\bsort:\s*"([^"]+)"/.exec(third)?.[1];
+    }
     const line = source.slice(0, match.index).split("\n").length;
-    out.push({ where: `${file.slice(MOBILE.length)}:${line}`, helper: match[1] ?? "", resource: quoted[1]! });
+    out.push({ where: `${file.slice(MOBILE.length)}:${line}`, helper: match[1] ?? "", resource: quoted[1]!, sort });
   }
   return out;
 }
@@ -253,6 +264,55 @@ const navEntries = [...(map?.[1] ?? "").matchAll(/"([^"]+)":\s*"([^"]+)"/g)].map
   resource: m[2]!
 }));
 
+// -- the sort-key chain (§65.5: checked once by hand; this holds it) ----------
+// A literal `sort` key is never validated at runtime: crud.ts:349 resolves it
+// as a bare drizzle property and silently falls back to the default order when
+// it misses — and from/to window against the sort column, so a wrong key
+// quietly changes the window's meaning too. The chain from a screen's string to
+// a table column crosses three files, read here as text (same idiom as the
+// contract parse above; mobile imports neither the API nor the db at runtime):
+//   "north/boardpacks" → apps/api/src/resources.ts: r("boardpacks", schema.northBoardpacks, "bpk", "north", …)
+//   northBoardpacks    → packages/db/src/schema.ts:  boardpacks as northBoardpacks, … from "./schema/north.js"
+//   boardpacks         → packages/db/src/schema/north.ts: export const boardpacks = sqliteTable(…)
+const at = (rel: string) => fileURLToPath(new URL(rel, import.meta.url).href);
+
+/** "module/path" → the `schema.X` symbol the API registry serves it from. */
+const registry = new Map<string, string>();
+for (const m of readFileSync(at("../../../apps/api/src/resources.ts"), "utf8").matchAll(
+  /\br\(\s*"([^"]+)"\s*,\s*schema\.([A-Za-z]+)\s*,\s*"[^"]*"\s*,\s*"([^"]+)"/g
+)) {
+  registry.set(`${m[3]}/${m[1]}`, m[2]!);
+}
+
+/** Barrel alias → the real table constant and the schema file that defines it. */
+const aliases = new Map<string, { real: string; file: string }>();
+for (const block of readFileSync(at("../../../packages/db/src/schema.ts"), "utf8").matchAll(
+  /export \{([^}]*)\} from "\.\/(schema\/[^"]+?)\.js"/g
+)) {
+  for (const entry of block[1]!.matchAll(/([A-Za-z]+)(?: as ([A-Za-z]+))?/g)) {
+    aliases.set(entry[2] ?? entry[1]!, { real: entry[1]!, file: `${block[2]!}.ts` });
+  }
+}
+
+/** "schema/file.ts#realName" → the table's column-definition block. */
+const tables = new Map<string, string>();
+for (const name of readdirSync(at("../../../packages/db/src/schema")).filter((f) => f.endsWith(".ts"))) {
+  const source = readFileSync(at(`../../../packages/db/src/schema/${name}`), "utf8");
+  for (const m of source.matchAll(/export const (\w+) = sqliteTable\(/g)) {
+    const end = source.indexOf("\n})", m.index ?? 0);
+    tables.set(`schema/${name}#${m[1]}`, source.slice(m.index ?? 0, end < 0 ? undefined : end));
+  }
+}
+
+/** The column block of the table a resource's rows live in; null when any hop of the chain breaks. */
+function tableOf(resource: string): string | null {
+  const symbol = registry.get(resource);
+  if (!symbol) return null;
+  const alias = aliases.get(symbol);
+  if (!alias) return null;
+  return tables.get(`${alias.file}#${alias.real}`) ?? null;
+}
+
 describe("the API calls mobile builds by hand", () => {
   it("finds the call sites it is meant to guard", () => {
     // Enough of each population that a scanner which stopped matching a shape
@@ -263,6 +323,12 @@ describe("the API calls mobile builds by hand", () => {
     expect(found.some((c) => c.where.startsWith("src/names.ts"))).toBe(true);
     expect(resources.length).toBeGreaterThanOrEqual(12);
     expect(resources.some((r) => r.resource === "scout/panel-bench"), "the hyphenated route, not the table name").toBe(true);
+    expect(resources.filter((r) => r.sort !== undefined).length).toBeGreaterThanOrEqual(12);
+    expect(resources.some((r) => r.resource === "scout/panel-bench" && r.sort === "period")).toBe(true);
+    expect(registry.size).toBeGreaterThanOrEqual(100);
+    expect(aliases.size).toBeGreaterThanOrEqual(100);
+    expect(tables.size).toBeGreaterThanOrEqual(60);
+    expect(tableOf("north/boardpacks"), "the whole sort chain resolves for one known pair").not.toBeNull();
     expect(navEntries.length).toBeGreaterThanOrEqual(17);
     expect(navEntries.some((e) => e.href === "/ledger-recon" && e.resource === "ledger/recon-runs")).toBe(true);
   });
@@ -296,6 +362,25 @@ describe("the API calls mobile builds by hand", () => {
         return !resolves("GET", segments) || !resolves("GET", [...segments, "{}"]);
       })
       .map((e) => `"${e.href}" → ${e.resource}: list ${resolves("GET", ["", "v1", ...e.resource.split("/")]) ? "ok" : "MISSING"}, record ${resolves("GET", ["", "v1", ...e.resource.split("/"), "{}"]) ? "ok" : "MISSING"}`);
+    expect(misses).toEqual([]);
+  });
+
+  it("sorts only on columns the resource's table actually has", () => {
+    // A miss here is not a 400 — it is a silently misordered screen (and a
+    // silently redefined from/to window), which is worse: nothing fails, the
+    // data is just wrong. Every literal sort key a journey screen sends has
+    // to be a real drizzle property of the table the registry serves.
+    const misses = resources
+      .filter((r) => r.sort !== undefined)
+      .flatMap((r) => {
+        const block = tableOf(r.resource);
+        if (block === null) {
+          return [`${r.where}  ${r.helper} "${r.resource}": no registry → barrel → table chain for this resource`];
+        }
+        return new RegExp(`^\\s+${r.sort}:`, "m").test(block)
+          ? []
+          : [`${r.where}  ${r.helper} "${r.resource}" sort "${r.sort}": no such column property — crud.ts:349 would silently fall back to the default order`];
+      });
     expect(misses).toEqual([]);
   });
 });
