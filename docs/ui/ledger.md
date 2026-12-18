@@ -1202,8 +1202,8 @@ create panel where permitted. The record screen is: a back link ("Back to list")
 the first column's value as the h1, `{tab label} · {id}` beneath, an optional
 "Journal, approvals and next steps" button, a `<dl>` grid of every column plus
 Created/Updated, an actions section, an edit form, and a delete form guarded by
-"Delete this record? It is retained for audit and can be restored by an
-administrator."
+"Delete this record? It is deleted permanently and cannot be undone." — every
+deletable LEDGER tab hard-deletes.
 
 **The link strip** (`apps/web/app/modules/ledger.ts`; withheld links are absent),
 in order: Trial balance, Profit and loss, Balance sheet, Aged, Commission (all

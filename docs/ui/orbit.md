@@ -615,18 +615,18 @@ These screens wear the **generic workspace chrome**, not the ORBIT shell.
   `orbit:teams:write`, `orbit:messages:send` respectively), so an actor who would
   only be told no is not offered the door. This is the *only* permission-filtered
   route to those desks — the ORBIT rail is not filtered.
-- The filter bar renders only if the tab declares search or filters, or the actor
-  can restore deleted rows. Filters are selects whose first option is "All".
+- The filter bar renders only if the tab declares search or filters, or the tab
+  soft-deletes and the actor holds its remove permission — which no ORBIT tab
+  does. Filters are selects whose first option is "All".
   Their option words come from the domain pack, so a tenant can rename "Motor" or
   "Bank". The bar submits as a GET, so filters live in the URL and are
   shareable.
 - "Clear" (ghost) appears only when a filter or a search term is set.
-- **Deleted view.** `?deleted=1` only, deliberately — a truthy coercion means
-  `?deleted=false` would switch it on. A banded warning strip says **"You are
-  looking at deleted records. They stay out of the live list until you restore
-  them."** with "Back to live records". The live/deleted select and the extra
-  "Restore" column appear only when this actor holds the tab's remove
-  permission.
+- **Deleted view.** Not offered anywhere in ORBIT. The shared list screen
+  renders the live/deleted select (`?deleted=1`, deliberately the only truthy
+  form), the banded warning strip and the "Restore" column only for tabs the
+  spec flags `softDelete` (module.tsx's `canRestore`) — no ORBIT tab carries
+  the flag, so every ORBIT delete is permanent.
 - **Create panel.** A `<details>` disclosure labelled `+ New — {tab}`, **not a
   modal**, closed by default, forced open when the last create was rejected.
   Renders only when the tab declares creatable fields *and* the actor holds the
@@ -636,12 +636,11 @@ These screens wear the **generic workspace chrome**, not the ORBIT shell.
   body explaining it will not be shown again, and the value in a mono
   `role="status"` region.
 - **Table.** Compact density (34 px rows), sticky header, caption
-  `{workspace} — {tab}` (plus "— Deleted" in the deleted view), wrapped in a
+  `{workspace} — {tab}`, wrapped in a
   `Panel`. Numeric and money columns right-align. Only columns marked sortable
   have a sort control; using it sets the sort in the URL and drops the cursor.
 - **The first column is the only link into the record.** Whole-row click was
-  rejected as unreachable from a keyboard. In the deleted view even that is
-  plain text.
+  rejected as unreachable from a keyboard.
 - **Reference resolution.** Before rendering, the screen collects every
   reference-shaped value on the page and resolves them to names in one batch, so
   an "Owner" column reads *Dana Aziz* rather than `user:us_01KE…`. What does not
@@ -664,8 +663,7 @@ These screens wear the **generic workspace chrome**, not the ORBIT shell.
   There is no cursor stack yet.
 - **Empty states.** "Nothing here yet" + "No records match this view. Clear the
   filters, or create the first one."; with filters applied the body becomes "No
-  records match these filters."; in the deleted view, "Deleted records" +
-  "Nothing has been deleted here."
+  records match these filters."
 - **Root redirect.** Landing on `/orbit` with no permission for the first tab
   redirects to the first tab this actor may actually read.
 
@@ -708,9 +706,9 @@ These screens wear the **generic workspace chrome**, not the ORBIT shell.
   a gate block — a gated action is a queued one, not a failure — with a link to
   the approvals queue. A save that succeeds renders a `role="status"` line, the
   tab's own "done" wording where it has one, else "Saved."
-- **Delete is soft**, and uses a two-tap `ConfirmButton` reading "Delete this
-  record? It is retained for audit and can be restored by an administrator."
-  There is no browser dialog.
+- **Delete is permanent** — no ORBIT tab soft-deletes — and uses a two-tap
+  `ConfirmButton` reading "Delete this record? It is deleted permanently and
+  cannot be undone." There is no browser dialog.
 - No ORBIT tab declares custom actions, so the "Actions" section never renders in
   this module.
 
@@ -1331,7 +1329,7 @@ colleagues and teams; here it is a plain text field expecting a reference.
 
 ## States
 
-Standard. Soft delete and restore are available with `orbit:handover:write`.
+Standard. Delete with `orbit:handover:write` is permanent — no restore.
 
 ## AI surfaces
 

@@ -344,10 +344,10 @@ Fixed behaviours to design around:
   `common.empty.body` = "No records match this view. Clear the filters, or create
   the first one." When filters are applied it is `common.empty.filtered` = "No
   records match these filters."
-- **Deleted view** (`?deleted=1`) shows a banner: "You are looking at deleted
-  records. They stay out of the live list until you restore them." with a back
-  link "Back to live records". Reachable only by URL — there is no control that
-  turns it on.
+- **No deleted view.** COMPLIANCE tabs hard-delete, so the shared list screen
+  offers no live/deleted select and renders no banner; `?deleted=1` ends in the
+  error boundary, because the API rejects the query on a table with no soft
+  delete.
 - **Loading**: there is no skeleton. React Router loads on the server; the
   previous screen stays until the new one is ready. Buttons show
   `common.working` = "Working…" while submitting.
@@ -393,9 +393,10 @@ badges are grey today; several of them should not be.
   value. No uppercase micro-labels.
 - The edit form is not a mode — it is a section on the same page. It renders only
   when the tab declares `update` and the actor holds it.
-- **Delete** confirms with the browser's own `confirm()`:
-  `common.deleteConfirm` = "Delete this record? It is retained for audit and can
-  be restored by an administrator." There is no custom modal.
+- **Delete** confirms with the browser's own `confirm()`. Every deletable
+  COMPLIANCE tab hard-deletes (no table here has a `deletedAt` column), so the
+  copy is `common.deleteConfirmHard` = "Delete this record? It is deleted
+  permanently and cannot be undone." There is no custom modal.
 - **No COMPLIANCE resource declares any `actions`**, so the "Actions" section
   never renders in this workspace.
 
@@ -1124,8 +1125,8 @@ specific to it.
   **dual-control** and **never auto-approvable**: one person requests, a second
   decides, and no tenant allowlist can automate it. The UI today gives the
   standard delete affordance — a small danger "Delete" button with the browser
-  `confirm()` "Delete this record? It is retained for audit and can be restored by
-  an administrator." — and the approval happens behind it, in `/approvals` (§8). **The
+  `confirm()` "Delete this record? It is deleted permanently and cannot be
+  undone." — and the approval happens behind it, in `/approvals` (§8). **The
   button's copy does not mention the approval at all**, which understates what
   pressing it does: it does not release the hold, it *asks* to.
 - **AI surfaces.** None.
@@ -1214,9 +1215,9 @@ specific to it.
 - **AI surfaces.** None. Note the gap: an incident of kind `model` is the one
   place in COMPLIANCE where AI behaviour is under review, and the screen has no
   link to the agent, the run, or the eval that is at issue.
-- **Actions and consequences.** Delete is a **soft delete** with the standard
-  `confirm()`: the record leaves the live list, is retained for audit, and can be
-  restored by an administrator via `?deleted=1`. Not irreversible.
+- **Actions and consequences.** Delete is **permanent** — `compliance_incidents`
+  has no `deletedAt` column — with the hard-delete `confirm()`: the row is gone
+  and no restore exists.
 - **Mobile.** Web only.
 - **RTL.** Mirrors. `affectedJson` and `postmortemRef` do not.
 - **Weak today.**
