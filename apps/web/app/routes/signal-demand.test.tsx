@@ -40,13 +40,12 @@ const demand = {
 const readout = (over: Partial<Incrementality> = {}): Incrementality => ({
   verdict: "underpowered",
   scope: "owned_outreach",
-  treated: { eligible: 180, binds: 9 },
-  holdout: { eligible: 20, binds: 1 },
+  treated: { eligible: 180, converted: 9, ratePct: 5 },
+  holdout: { eligible: 20, converted: 1, ratePct: 5 },
   absoluteLiftPct: 5,
   relativeLiftPct: 111.1,
   zScore: 0.4,
   neededPerArm: 812,
-  holdoutBps: 1000,
   ...over
 });
 

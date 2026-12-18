@@ -179,9 +179,13 @@ export interface LatentDemand {
   floor: number;
 }
 
+// Mirror of @lyra/core's IncrementalityObservation / IncrementalityReadout (the readout route's
+// JSON). Kept field-for-field so a stale mirror cannot render a number the API stopped sending —
+// the arms carry `converted` + `ratePct` (not the old `binds`), and the readout has no `holdoutBps`.
 export interface IncrementalityArm {
   eligible: number;
-  binds: number;
+  converted: number;
+  ratePct: number | null;
 }
 
 export interface Incrementality {
@@ -193,7 +197,6 @@ export interface Incrementality {
   relativeLiftPct: number | null;
   zScore: number | null;
   neededPerArm: number | null;
-  holdoutBps: number;
 }
 
 export interface IncrementalitySummary {

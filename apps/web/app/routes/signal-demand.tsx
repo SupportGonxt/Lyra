@@ -99,12 +99,12 @@ export default function DemandScreen() {
             <Stat
               label={l("dem.treated")}
               value={incrementality.treated.eligible.toLocaleString(shell?.locale ?? "en")}
-              hint={l("binds")}
+              hint={`${incrementality.treated.converted.toLocaleString(shell?.locale ?? "en")} ${l("binds")}${incrementality.treated.ratePct !== null ? ` · ${incrementality.treated.ratePct}%` : ""}`}
             />
             <Stat
               label={l("dem.holdout")}
               value={incrementality.holdout.eligible.toLocaleString(shell?.locale ?? "en")}
-              hint={l("binds")}
+              hint={`${incrementality.holdout.converted.toLocaleString(shell?.locale ?? "en")} ${l("binds")}${incrementality.holdout.ratePct !== null ? ` · ${incrementality.holdout.ratePct}%` : ""}`}
             />
             <Stat
               label={l("dem.lift")}
