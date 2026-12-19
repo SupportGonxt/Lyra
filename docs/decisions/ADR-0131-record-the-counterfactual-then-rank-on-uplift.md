@@ -2,9 +2,13 @@
 
 **Status:** accepted (2026-12-18) — EXPAND landed failure-first (migration
 0058 + assignment log + `segmentIncrementalityFor` + live readout wiring +
-fact-based wallet); MIGRATE (uplift-blended rank) and CONTRACT (retire the
-prior) stay data-gated and dormant — the acquisition rank remains exactly
-ADR-0130 until a segment clears 200/arm. Disposition was refined at build time:
+fact-based wallet). MIGRATE M1 landed (2026-12-19): the composite rank
+`score × value × uplift` is live but data-gated at runtime — the per-sweep
+weight map stays empty until a segment is `lift_proven` with both arms at
+the 200 floor, so the rank behaves exactly as ADR-0130 until the log earns
+entries; resolver refinement disclosed there: a multi-reason `any` audience
+now resolves as ONE ranked union (spec §3.6). CONTRACT (retire the prior)
+stays dormant behind the same data gate. Disposition was refined at build time:
 `recipientsFor` records `eligible` (reached the send set), not `sent`/
 `skipped_cap`, which the downstream send loop owns and `signal_outreach` makes
 derivable (register §68). Supersedes nothing; extends

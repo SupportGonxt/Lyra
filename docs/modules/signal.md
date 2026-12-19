@@ -135,7 +135,13 @@ Reviewer · SIGNAL Module Admin · Developer (pixel/feeds).
   up to a cap per tick, so the order is the targeting: prospects rank by intent
   × value — the score weighted by the sized premium against the tenant's
   median, clamped to 0.5–2× so one huge estimate cannot starve everyone else
-  and an unsized need is neither helped nor hurt by the missing figure.
+  and an unsized need is neither helped nor hurt by the missing figure. Since
+  ADR-0131 M1 a third factor joins when — and only when — it is earned:
+  × upliftWeight per reason segment, exactly 1.0 until that segment is
+  `lift_proven` with both arms at the 200 floor (so a cold start ranks exactly
+  as above), clamped to 0.5–2× and shrunk by its own evidence weight, and
+  never negative — a reversed segment is an operator alert on the demand tab,
+  not a silent demotion.
 
 ### 2.3 Budget autopilot
 - Daily loop: marginal CAC/LTV per channel×campaign → reallocation proposals;

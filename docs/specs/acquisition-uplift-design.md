@@ -199,6 +199,12 @@ upliftWeight = segment cleared the floor ? clamp(1 + shrink(absoluteLiftPct), 0.
 - Segment key starts at `reason` (3 segments → clears 200/arm soonest), switchable
   to `product_channel` as volume allows — two-way, because §3.1 logs every
   dimension.
+- A multi-reason `any` audience resolves as ONE ranked query spanning the union
+  of its reasons — weights enter as a parameter-bound SQL `CASE` over the sparse
+  per-segment map, unearned segments fall through to 1.0, the customerId
+  tie-break is untouched. A composite rank can only reorder inside one ordered
+  list; the resolver's previous first-leaf-only read silently dropped every
+  reason past the first and is corrected as of M1 (disclosed in register §69).
 
 ---
 
