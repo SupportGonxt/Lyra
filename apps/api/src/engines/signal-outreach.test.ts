@@ -7,7 +7,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { PolicyJson, EntitlementsJson, schema } from "@lyra/db";
 import { permissionsForRole, holdoutSalt, isHeldOut, type Actor, type Ctx } from "@lyra/core";
 import { Gateway, makeStub } from "@lyra/model-gateway";
-import { acquisitionCampaigns, audienceRuleProblem, inQuietHours, onLeadConverted, recipientsFor, runAcquisitionSweep } from "./signal-outreach.js";
+import { acquisitionCampaigns, audienceMemberIds, audienceRuleProblem, inQuietHours, onLeadConverted, recipientsFor, runAcquisitionSweep, upliftWeightsByReason } from "./signal-outreach.js";
 import { recordTouch } from "./signal-attribution.js";
 import { BY_MODULE } from "../resources.js";
 
@@ -754,5 +754,341 @@ describe("the assignment log (record the counterfactual)", () => {
     expect(rows[0]!.reason).toBeNull();
     expect(rows[0]!.holdoutBps).toBe(BPS);
     expect(rows[0]!.arm).toBe(isHeldOut("cus_1", holdoutSalt("t_1"), BPS) ? "holdout" : "treated");
+  });
+});
+
+// Spec §8: the assignment log is kept 180 days (two-way door, §7). The purge is janitorial —
+// it runs at the TOP of the sweep, before the quiet-hours early return, because a purge is not
+// a send and the log grows exactly on the ticks that send nothing. Bounded per tick, and
+// tenant-scoped: one tenant's retention never touches another's counterfactual.
+describe("assignment log retention (spec §8)", () => {
+  it("purges this tenant's expired rows at the top of the sweep, even a quiet one", async () => {
+    const T = "t_m1_purge";
+    const now = Date.parse("2026-08-20T17:30:00Z"); // 21:30 Asia/Dubai → inside quiet hours (20–08)
+    const pctx: Ctx = {
+      ...ctx,
+      tenantId: T,
+      actor: { kind: "system", id: "scheduler", tenantId: T, grants: [] },
+      now,
+      policy: PolicyJson.parse({ autoApprove: [], timezone: "Asia/Dubai" })
+    };
+    const DAY = 86_400_000;
+    const row = (id: string, tenantId: string, ts: number) => ({
+      id,
+      tenantId,
+      customerId: `cus_${id}`,
+      campaignId: "cmp_m1",
+      audienceId: "aud_m1",
+      reason: "quote_expired",
+      productId: null,
+      channelId: null,
+      arm: "treated",
+      disposition: "eligible",
+      holdoutBps: 1000,
+      saltVersion: holdoutSalt(tenantId),
+      ts
+    });
+    await ctx.db.insert(schema.signalHoldoutAssignments).values([
+      row("asg_stale_1", T, now - 181 * DAY),
+      row("asg_stale_2", T, now - 181 * DAY),
+      row("asg_fresh", T, now - 1 * DAY),
+      row("asg_other_tenant", "t_m1_purge_other", now - 181 * DAY)
+    ]);
+
+    const outcome = await runAcquisitionSweep(pctx, stubGateway(), { deliver: async () => "x" });
+    // The quiet tick sends nothing…
+    expect(outcome).toEqual({ sent: 0, pendingApproval: 0, skippedQuietHours: 0, skippedCap: 0, droppedFlagged: 0 });
+    // …but the janitor already ran: T's stale rows are gone, its fresh row is kept, and the
+    // other tenant's log is untouched.
+    const kept = await ctx.db.select({ id: schema.signalHoldoutAssignments.id }).from(schema.signalHoldoutAssignments);
+    expect(kept.map((r) => r.id).sort()).toEqual(["asg_fresh", "asg_other_tenant"]);
+  });
+});
+
+// Register §68.4 deviation #3: the reason recorded beside the arm must be the reason the member
+// is TARGETED now. The targeting branch resolves only open/contacted prospects; reasonByCustomer
+// used to read every state, so a stale higher-score row (an expired churn_risk prospect — churn
+// is ORBIT's journey, never acquisition's) could misattribute the segment the M1 rank weights.
+describe("the logged reason matches the targeting predicate", () => {
+  it("logs the live prospect's reason, not a stale higher-score one", async () => {
+    await seedCampaign(); // tag audience; member cus_1
+    const now = ctx.now;
+    await ctx.db.insert(schema.signalProspects).values({
+      id: "psp_stale",
+      tenantId: "t_1",
+      customerId: "cus_1",
+      reason: "churn_risk",
+      evidenceJson: "{}",
+      score: 90,
+      state: "expired",
+      createdAt: now,
+      updatedAt: now
+    });
+    await ctx.db.insert(schema.signalProspects).values({
+      id: "psp_live",
+      tenantId: "t_1",
+      customerId: "cus_1",
+      reason: "quote_expired",
+      evidenceJson: "{}",
+      score: 10,
+      state: "open",
+      createdAt: now,
+      updatedAt: now
+    });
+
+    await recipientsFor(ctx, { id: "cmp_1", name: "x", audienceId: "aud_1" });
+    const rows = await ctx.db.select().from(schema.signalHoldoutAssignments);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.reason).toBe("quote_expired");
+  });
+});
+
+// ADR-0131 MIGRATE M1 (spec §3.6): rank = score × valueWeight × upliftWeight. The uplift weight
+// comes from the segment's own measured incrementality through the durable assignment log — the
+// same study the readout route shows — computed once per sweep tick, cached, and SPARSE: only
+// segments with a proven lift differ from 1.0, so a cold start is v0 by construction. Every
+// fixture here carries its own tenant id: the cache is module-level (keyed by tenant + study
+// bps) and each test gets a fresh in-memory DB, so tenant separation is what keeps one test's
+// weights out of the next.
+describe("M1 uplift weights (measure → weight → rank)", () => {
+  const BPS = 1000;
+  const studyPolicy = PolicyJson.parse({
+    autoApprove: ["signal.outreach_send"],
+    moduleConfig: { signal: { enabled: true, settings: { holdoutBps: BPS } } }
+  });
+  const tenantCtx = (tenantId: string, o: { policy?: PolicyJson; now?: number } = {}): Ctx => ({
+    ...ctx,
+    tenantId,
+    actor: {
+      kind: "system",
+      id: "scheduler",
+      tenantId,
+      grants: [{ roleKey: "tenant.admin", permissions: permissionsForRole("tenant.admin") }]
+    },
+    now: o.now ?? ctx.now,
+    policy: o.policy ?? studyPolicy
+  });
+
+  /**
+   * A study in the assignment log: `treated`/`holdout` distinct customers under the reason, the
+   * first `treatedConv`/`holdoutConv` of them with an in-window bind. Chunked ≤ 7 assignment rows
+   * (13 cols × 7 = 91 bound params) and ≤ 9 quote rows (10 × 9 = 90): D1 caps a statement near
+   * 100 params and libsql would pass a larger one silently.
+   */
+  async function seedStudy(
+    tenantId: string,
+    o: { reason?: string; bps?: number; treated?: number; holdout?: number; treatedConv?: number; holdoutConv?: number } = {}
+  ): Promise<void> {
+    const reason = o.reason ?? "quote_expired";
+    const bps = o.bps ?? BPS;
+    const armRows = (arm: "treated" | "holdout", n: number) =>
+      Array.from({ length: n }, (_, i) => ({
+        id: `asg_${tenantId}_${reason}_${arm}_${i}`,
+        tenantId,
+        customerId: `cus_${tenantId}_${reason}_${arm}_${i}`,
+        campaignId: "cmp_m1",
+        audienceId: "aud_m1",
+        reason,
+        productId: null,
+        channelId: null,
+        arm,
+        disposition: arm === "holdout" ? "held_out" : "eligible",
+        holdoutBps: bps,
+        saltVersion: holdoutSalt(tenantId),
+        ts: ctx.now - 86_400_000
+      }));
+    const treated = armRows("treated", o.treated ?? 200);
+    const holdout = armRows("holdout", o.holdout ?? 200);
+    const asg = [...treated, ...holdout];
+    for (let i = 0; i < asg.length; i += 7) {
+      await ctx.db.insert(schema.signalHoldoutAssignments).values(asg.slice(i, i + 7));
+    }
+    const converted = [...treated.slice(0, o.treatedConv ?? 60), ...holdout.slice(0, o.holdoutConv ?? 20)].map((r) => ({
+      id: `qr_${r.customerId}`,
+      tenantId,
+      customerId: r.customerId,
+      channelId: "ch_1",
+      productId: "pr_1",
+      inputsJson: "{}",
+      currency: "AED",
+      state: "converted",
+      createdAt: ctx.now - 3_600_000,
+      updatedAt: ctx.now - 3_600_000
+    }));
+    for (let i = 0; i < converted.length; i += 9) {
+      await ctx.db.insert(schema.distQuoteRequests).values(converted.slice(i, i + 9));
+    }
+  }
+
+  describe("upliftWeightsByReason", () => {
+    it("maps a proven segment to its clamped weight, sparsely", async () => {
+      const T = "t_m1_map1";
+      // 200 vs 200 with 60 vs 20 binds → +20pp, z = 5.0 → lift_proven → 1 + 20 × 200/400 = 11 → clamped to 2.
+      await seedStudy(T, { reason: "quote_expired" });
+      // A second reason below the floor → underpowered → weight exactly 1.0 → absent from the sparse map.
+      await seedStudy(T, { reason: "no_policy", treated: 50, holdout: 50, treatedConv: 20, holdoutConv: 2 });
+      expect(await upliftWeightsByReason(tenantCtx(T))).toEqual(new Map([["quote_expired", 2]]));
+    });
+
+    it("is empty when the log is empty — cold start is ADR-0130 by construction", async () => {
+      expect(await upliftWeightsByReason(tenantCtx("t_m1_map2"))).toEqual(new Map());
+    });
+
+    it("is empty when no study is configured (bps 0), whatever the log holds", async () => {
+      const T = "t_m1_map3";
+      await seedStudy(T, {});
+      const plain = PolicyJson.parse({ autoApprove: [] });
+      expect(await upliftWeightsByReason(tenantCtx(T, { policy: plain }))).toEqual(new Map());
+    });
+
+    it("is empty when the log was written under another bps — never mixes arms", async () => {
+      const T = "t_m1_map4";
+      await seedStudy(T, { bps: 500 });
+      expect(await upliftWeightsByReason(tenantCtx(T))).toEqual(new Map());
+    });
+
+    it("never throws: a failing readout degrades to no weights (spec §5)", async () => {
+      const broken = {
+        ...tenantCtx("t_m1_map5"),
+        db: {
+          select: () => {
+            throw new Error("readout down");
+          }
+        }
+      } as unknown as Ctx;
+      await expect(upliftWeightsByReason(broken)).resolves.toEqual(new Map());
+    });
+
+    it("caches per tenant for one sweep cadence, measured against ctx.now", async () => {
+      const T = "t_m1_map6";
+      await seedStudy(T, {});
+      expect(await upliftWeightsByReason(tenantCtx(T))).toEqual(new Map([["quote_expired", 2]]));
+      // The study disappears; a fresh entry must serve the cached weights without a recompute.
+      await ctx.db.delete(schema.signalHoldoutAssignments).where(eq(schema.signalHoldoutAssignments.tenantId, T));
+      expect(await upliftWeightsByReason(tenantCtx(T))).toEqual(new Map([["quote_expired", 2]]));
+      // Past the TTL the entry is stale → recompute → the empty log shows through.
+      const later = tenantCtx(T, { now: ctx.now + 5 * 60_000 + 1 });
+      expect(await upliftWeightsByReason(later)).toEqual(new Map());
+    });
+  });
+
+  describe("the rank blend (spec §3.6)", () => {
+    async function seedRankWorld(
+      tenantId: string,
+      def: unknown,
+      prospects: { id: string; reason: string; score: number; est: number | null }[]
+    ): Promise<string> {
+      const audienceId = `aud_${tenantId}`;
+      await ctx.db.insert(schema.signalAudiences).values({
+        id: audienceId,
+        tenantId,
+        name: "Rank pool",
+        definitionJson: JSON.stringify(def),
+        refreshPolicy: "manual",
+        consentPurposes: "marketing",
+        createdBy: "user:1",
+        createdAt: ctx.now,
+        updatedAt: ctx.now
+      });
+      for (let i = 0; i < prospects.length; i += 9) {
+        await ctx.db.insert(schema.signalProspects).values(
+          prospects.slice(i, i + 9).map((p) => ({
+            id: `psp_${tenantId}_${p.id}`,
+            tenantId,
+            customerId: p.id,
+            reason: p.reason,
+            evidenceJson: "{}",
+            score: p.score,
+            estAnnualPremiumMinor: p.est,
+            state: "open",
+            createdAt: ctx.now,
+            updatedAt: ctx.now
+          }))
+        );
+      }
+      return audienceId;
+    }
+
+    // `any` is a union: the resolver must span both reasons in ONE ranked list, or a measured
+    // lift can never reorder anything (spec §3.6 — the lead-approved R1 shape).
+    const anyTwoReasons = {
+      any: [
+        { field: "prospect.reason", op: "eq", value: "quote_expired" },
+        { field: "prospect.reason", op: "eq", value: "no_policy" }
+      ]
+    };
+
+    it("ranks a proven segment above an unmeasured one at equal intent × value", async () => {
+      const T = "t_m1_rank_b";
+      await seedStudy(T, { reason: "quote_expired" }); // +20pp at the floor → weight clamped to 2.0
+      const aud = await seedRankWorld(T, anyTwoReasons, [
+        { id: "cus_b_q", reason: "no_policy", score: 50, est: 100_000 },
+        { id: "cus_b_r", reason: "quote_expired", score: 50, est: 100_000 }
+      ]);
+      // Equal score, equal size → equal ADR-0130 rank; the tie-break (customerId) would put q
+      // first. The proven segment's ×2 must lift cus_b_r above cus_b_q — the reorder no prior
+      // and no value weight can produce.
+      expect(await audienceMemberIds(tenantCtx(T), aud)).toEqual(["cus_b_r", "cus_b_q"]);
+    });
+
+    it("resolves a multi-reason any audience as one ADR-0130 ranked list at cold start", async () => {
+      const T = "t_m1_rank_c";
+      // Underpowered by design: the union membership stands on its own, weights earn nothing.
+      await seedStudy(T, { reason: "quote_expired", treated: 50, holdout: 50, treatedConv: 20, holdoutConv: 2 });
+      const aud = await seedRankWorld(T, anyTwoReasons, [
+        { id: "cus_c_q", reason: "no_policy", score: 60, est: 100_000 },
+        { id: "cus_c_r", reason: "quote_expired", score: 50, est: 100_000 }
+      ]);
+      expect(await audienceMemberIds(tenantCtx(T), aud)).toEqual(["cus_c_q", "cus_c_r"]);
+    });
+
+    it("never ranks a reversed segment down: lift_reversed is a guardrail, not a weight", async () => {
+      const T = "t_m1_rank_rev";
+      await seedStudy(T, { reason: "quote_expired", treatedConv: 20, holdoutConv: 60 }); // −20pp, z = −5 → lift_reversed
+      const aud = await seedRankWorld(T, anyTwoReasons, [
+        { id: "cus_rev_q", reason: "no_policy", score: 50, est: 100_000 },
+        { id: "cus_rev_r", reason: "quote_expired", score: 50, est: 100_000 }
+      ]);
+      // The proven-case shape with the verdict flipped → weight exactly 1.0 → the ADR-0130
+      // tie-break decides: q before r. A negative weight would have buried r; a silent demotion
+      // is not a guardrail (spec §5: reversal → alert + operator-gated stop).
+      expect(await audienceMemberIds(tenantCtx(T), aud)).toEqual(["cus_rev_q", "cus_rev_r"]);
+    });
+
+    it("ignores a study logged under another bps (config drift never mixes arms)", async () => {
+      const T = "t_m1_rank_drift";
+      await seedStudy(T, { reason: "quote_expired", bps: 500 }); // would prove +20pp at 500…
+      const aud = await seedRankWorld(T, anyTwoReasons, [
+        { id: "cus_d_q", reason: "no_policy", score: 50, est: 100_000 },
+        { id: "cus_d_r", reason: "quote_expired", score: 50, est: 100_000 }
+      ]);
+      // …but the tenant runs 1000 → no coherent study → no weight → ADR-0130 order.
+      expect(await audienceMemberIds(tenantCtx(T), aud)).toEqual(["cus_d_q", "cus_d_r"]);
+    });
+
+    it("keeps a single-reason audience exactly ADR-0130 while no segment clears the floor", async () => {
+      const T = "t_m1_rank_cold1";
+      const aud = await seedRankWorld(T, { all: [{ field: "prospect.reason", op: "eq", value: "quote_expired" }] }, [
+        { id: "cus_k1", reason: "quote_expired", score: 90, est: 100_000 },
+        { id: "cus_k2", reason: "quote_expired", score: 70, est: 400_000 },
+        { id: "cus_k3", reason: "quote_expired", score: 60, est: 200_000 }
+      ]);
+      // Sized [100k, 200k, 400k] → median 200k → value weights 0.5 / 2.0 / 1.0 → ranks 45 / 140 / 60.
+      expect(await audienceMemberIds(tenantCtx(T), aud)).toEqual(["cus_k2", "cus_k3", "cus_k1"]);
+    });
+
+    it("leaves order untouched within one segment: a uniform scalar is inert", async () => {
+      const T = "t_m1_rank_inert";
+      await seedStudy(T, { reason: "quote_expired" }); // proven → the 2.0 weight applies…
+      const aud = await seedRankWorld(T, { all: [{ field: "prospect.reason", op: "eq", value: "quote_expired" }] }, [
+        { id: "cus_i1", reason: "quote_expired", score: 90, est: 100_000 },
+        { id: "cus_i2", reason: "quote_expired", score: 70, est: 400_000 },
+        { id: "cus_i3", reason: "quote_expired", score: 60, est: 200_000 }
+      ]);
+      // …uniformly to every row: every rank doubles, so the order cannot change — the same
+      // ADR-0130 sequence as the cold-start case above. This is why the multi-reason path
+      // exists: measured lift reorders ACROSS segments, never within one.
+      expect(await audienceMemberIds(tenantCtx(T), aud)).toEqual(["cus_i2", "cus_i3", "cus_i1"]);
+    });
   });
 });

@@ -5,13 +5,16 @@ import {
   RECOMMENDED_HOLDOUT_BPS,
   MAX_HOLDOUT_BPS,
   MIN_PER_ARM,
+  SHRINK_K,
   Z_CRITICAL,
   holdoutBucket,
   holdoutBpsConfigured,
   holdoutSalt,
   incrementalityReadout,
-  isHeldOut
+  isHeldOut,
+  upliftWeight
 } from "./signal-incrementality.js";
+import type { SegmentReadout } from "./signal-incrementality.js";
 
 const SALT = holdoutSalt("tn_test");
 
@@ -383,5 +386,73 @@ describe("segmentIncrementalityFor", () => {
     expect(np.treated.eligible).toBe(30);
     expect(np.holdout.eligible).toBe(0); // no holdout seeded for this reason
     expect(np.verdict).toBe("no_holdout");
+  });
+});
+
+// ADR-0131 MIGRATE M1 (spec §3.6): the rank multiplier read off a segment's own measured lift.
+// A pure function of the readout — every honesty edge lives here: only a PROVEN lift moves the
+// rank, shrinkage binds at the evidence floor, the clamp caps the blast radius, and nothing ever
+// produces a negative weight (a reversed segment is a guardrail alert, not a silent demotion).
+describe("upliftWeight (M1 rank multiplier)", () => {
+  const readout = (o: {
+    verdict: SegmentReadout["verdict"];
+    treatedEligible?: number;
+    holdoutEligible?: number;
+    absoluteLiftPct?: number | null;
+  }): SegmentReadout => ({
+    verdict: o.verdict,
+    treated: { eligible: o.treatedEligible ?? 400, converted: 0, ratePct: null },
+    holdout: { eligible: o.holdoutEligible ?? 400, converted: 0, ratePct: null },
+    absoluteLiftPct: o.absoluteLiftPct === undefined ? 20 : o.absoluteLiftPct,
+    relativeLiftPct: null,
+    zScore: null,
+    neededPerArm: null,
+    scope: "owned_outreach",
+    source: "log"
+  });
+
+  it("is exactly 1.0 for every verdict that is not lift_proven", () => {
+    for (const verdict of ["lift_reversed", "inconclusive", "underpowered", "no_holdout", "no_demand"] as const) {
+      expect(upliftWeight(readout({ verdict }))).toBe(1);
+    }
+  });
+
+  it("never turns lift_reversed into a negative weight (a guardrail alert, not a demotion)", () => {
+    expect(upliftWeight(readout({ verdict: "lift_reversed", absoluteLiftPct: -20 }))).toBe(1);
+  });
+
+  it("is exactly 1.0 below the evidence floor in either arm", () => {
+    expect(upliftWeight(readout({ verdict: "lift_proven", treatedEligible: MIN_PER_ARM - 1 }))).toBe(1);
+    expect(upliftWeight(readout({ verdict: "lift_proven", holdoutEligible: MIN_PER_ARM - 1 }))).toBe(1);
+  });
+
+  it("is exactly 1.0 when the lift is unknown", () => {
+    expect(upliftWeight(readout({ verdict: "lift_proven", absoluteLiftPct: null }))).toBe(1);
+  });
+
+  it("shrinks toward the prior: at the floor the measured lift carries half weight", () => {
+    expect(SHRINK_K).toBe(MIN_PER_ARM);
+    // 1 + 0.4pp × 200/(200 + SHRINK_K) = 1.2 — inside the clamp
+    expect(
+      upliftWeight(readout({ verdict: "lift_proven", treatedEligible: 200, holdoutEligible: 200, absoluteLiftPct: 0.4 }))
+    ).toBeCloseTo(1.2, 10);
+  });
+
+  it("shrinks less as evidence accumulates, on the smaller arm", () => {
+    // n = min(800, 1200) = 800 → 1 + 0.4 × 800/(800 + 200) = 1.32
+    expect(
+      upliftWeight(readout({ verdict: "lift_proven", treatedEligible: 800, holdoutEligible: 1200, absoluteLiftPct: 0.4 }))
+    ).toBeCloseTo(1.32, 10);
+  });
+
+  it("clamps at 2.0: a strong lift saturates rather than owning the cap (blast radius)", () => {
+    // 1 + 10pp × 200/400 = 6 → clamped to 2
+    expect(
+      upliftWeight(readout({ verdict: "lift_proven", treatedEligible: 200, holdoutEligible: 200, absoluteLiftPct: 10 }))
+    ).toBe(2);
+  });
+
+  it("is exactly 1.0 for a proven lift that rounds to zero points", () => {
+    expect(upliftWeight(readout({ verdict: "lift_proven", absoluteLiftPct: 0 }))).toBe(1);
   });
 });

@@ -379,3 +379,38 @@ export async function segmentIncrementalityFor(
   }
   return out;
 }
+
+/**
+ * Empirical-Bayes shrink constant for the measured-uplift weight (spec §3.6; two-way door per
+ * §7). Set equal to MIN_PER_ARM so a segment exactly at the evidence floor carries half its
+ * measured lift (n/(n + k) = 200/400); the weight grows toward the full lift as evidence
+ * accumulates, so a thin segment is never trusted the way a thick one is.
+ */
+export const SHRINK_K = 200;
+
+/**
+ * The rank multiplier from one segment's measured uplift (ADR-0131 MIGRATE M1, spec §3.6):
+ *
+ *   upliftWeight = the segment cleared the floor with a PROVEN lift
+ *                ? clamp(1 + absoluteLiftPct × n/(n + SHRINK_K), 0.5, 2)
+ *                : exactly 1.0        (n = the smaller arm's eligible count)
+ *
+ * The honest edges, all deliberate:
+ *
+ * - Only `lift_proven` moves the rank. `underpowered`, `inconclusive`, `no_holdout` and
+ *   `no_demand` → exactly 1.0 → the rank is exactly ADR-0130: a cold start is v0 by
+ *   construction, not by luck.
+ * - `lift_reversed` → exactly 1.0, NEVER a negative weight. A reversed segment is a guardrail
+ *   event (alert + operator-gated stop, spec §5), not a silent demotion into oblivion.
+ * - `absoluteLiftPct` is in percentage points, used verbatim per spec §3.6, and the [0.5, 2]
+ *   clamp is the same blast-radius discipline the value weight carries: one proven segment
+ *   saturates at 2× rather than owning the send cap.
+ */
+export function upliftWeight(readout: SegmentReadout): number {
+  if (readout.verdict !== "lift_proven") return 1;
+  if (readout.treated.eligible < MIN_PER_ARM || readout.holdout.eligible < MIN_PER_ARM) return 1;
+  if (readout.absoluteLiftPct === null) return 1;
+  const n = Math.min(readout.treated.eligible, readout.holdout.eligible);
+  const w = 1 + readout.absoluteLiftPct * (n / (n + SHRINK_K));
+  return Math.min(2, Math.max(0.5, w));
+}

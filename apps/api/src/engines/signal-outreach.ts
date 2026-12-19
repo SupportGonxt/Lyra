@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNotNull, isNull, lt, sql } from "drizzle-orm";
 import { id as newId, schema } from "@lyra/db";
 import {
   assertChannel,
@@ -12,7 +12,7 @@ import {
   LOOKALIKE_PURPOSES,
   consentCovers,
   type ConsentPurpose,
-  type Ctx, moduleSettings, holdoutBpsConfigured, holdoutSalt, isHeldOut } from "@lyra/core";
+  type Ctx, moduleSettings, holdoutBpsConfigured, holdoutSalt, isHeldOut, segmentIncrementalityFor, upliftWeight } from "@lyra/core";
 import { promptNouns, type Gateway, type PromptNouns } from "@lyra/model-gateway";
 import { recordTouch } from "./signal-attribution.js";
 import { currentPurposes, suppressedCustomerIds } from "./signal-consent.js";
@@ -148,7 +148,12 @@ export async function recipientsFor(ctx: Ctx, campaign: OutreachCampaign): Promi
       .where(
         and(
           eq(schema.signalProspects.tenantId, ctx.tenantId),
-          inArray(schema.signalProspects.customerId, members.slice(i, i + CHUNK))
+          inArray(schema.signalProspects.customerId, members.slice(i, i + CHUNK)),
+          // The same predicate the targeting branch below uses: the logged reason must be the
+          // reason the member is targeted NOW. An expired or converted row could otherwise
+          // out-score the live one and misattribute the segment the M1 rank weights
+          // (register §68.4 #3).
+          inArray(schema.signalProspects.state, ["open", "contacted"])
         )
       )
       .orderBy(desc(schema.signalProspects.score), schema.signalProspects.customerId);
@@ -267,6 +272,78 @@ export function audienceRuleProblem(def: unknown): string | null {
   return null;
 }
 
+// ADR-0131 MIGRATE M1 (spec §3.6, §5): the rank multiplier from measured uplift is computed
+// ONCE per sweep tick — never per recipient — and cached. The TTL is the sweep cadence (two-way
+// door, spec §7): a newly cleared segment starts moving the rank within one tick of expiry.
+const UPLIFT_CACHE_TTL_MS = 5 * 60_000;
+// Evidence window: mirrors the readout route's default (`days ?? 90` in routes/signal.ts) so the
+// rank is weighted by the same study the operator sees at GET /v1/signal/incrementality/readout.
+// Spec §8's 30-day windows are the stability-review cadence, not the weight's evidence window.
+const UPLIFT_WINDOW_MS = 90 * 24 * 60 * 60_000;
+
+/** `${tenantId}:${bps}` → when it was computed + the sparse reason → weight map (entries ≠ 1 only). */
+const upliftCache = new Map<string, { at: number; weights: Map<string, number> }>();
+
+/**
+ * Measured-uplift weights by reason segment, SPARSE: only entries ≠ 1.0 are present, so a cold
+ * start (empty log, underpowered segments, bps 0, failing readout) is an empty map and the rank
+ * is exactly ADR-0130. Keyed by tenant AND study bps: a config change starts a new study
+ * (spec §5 — arms are never mixed), so the cache must never serve the old study's weights under
+ * the new one. Never throws: a slow or failing readout degrades the rank to the prior and leaves
+ * the sweep alive; the failure is NOT cached, so the next tick retries. Exported so the
+ * degrade-path catch is testable directly.
+ */
+export async function upliftWeightsByReason(ctx: Ctx): Promise<Map<string, number>> {
+  try {
+    // The study bps exactly as the readout route resolves it: the tenant's configured value.
+    const settings = moduleSettings(ctx.policy, "signal").settings;
+    const configured = typeof settings["holdoutBps"] === "number" ? (settings["holdoutBps"] as number) : undefined;
+    const bps = holdoutBpsConfigured(configured);
+    if (bps === 0) return new Map(); // no study → no weights, and nothing worth caching
+    const key = `${ctx.tenantId}:${bps}`;
+    const cached = upliftCache.get(key);
+    if (cached && ctx.now - cached.at < UPLIFT_CACHE_TTL_MS) return cached.weights;
+    const cells = await segmentIncrementalityFor(ctx, ctx.now - UPLIFT_WINDOW_MS, ctx.now, bps, "reason");
+    const weights = new Map<string, number>();
+    for (const [reason, cell] of cells) {
+      const w = upliftWeight(cell);
+      if (w !== 1) weights.set(reason, w);
+    }
+    upliftCache.set(key, { at: ctx.now, weights });
+    return weights;
+  } catch {
+    // Spec §5: the readout advises the rank; it must never kill the sweep. The blast radius of a
+    // failure is one tenant's rank falling back to ADR-0130 for one tick.
+    return new Map();
+  }
+}
+
+// Spec §8: the assignment log is kept 180 days (two-way door, §7). The purge is janitorial and
+// bounded per tick — at most MAX_PURGE_BATCHES batches of ≤ 90 rows — so a tick's delete volume
+// stays capped and each statement stays under D1's ~100-bound-param limit (90 ids + tenant).
+const ASSIGNMENT_RETENTION_MS = 180 * 24 * 60 * 60_000;
+const MAX_PURGE_BATCHES = 50;
+
+/** Delete this tenant's assignment rows older than the retention window; returns rows deleted. */
+async function purgeExpiredAssignments(ctx: Ctx): Promise<number> {
+  const cutoff = ctx.now - ASSIGNMENT_RETENTION_MS;
+  let purged = 0;
+  for (let batch = 0; batch < MAX_PURGE_BATCHES; batch += 1) {
+    const stale = await ctx.db
+      .select({ id: schema.signalHoldoutAssignments.id })
+      .from(schema.signalHoldoutAssignments)
+      .where(and(eq(schema.signalHoldoutAssignments.tenantId, ctx.tenantId), lt(schema.signalHoldoutAssignments.ts, cutoff)))
+      .limit(90);
+    if (!stale.length) break;
+    const ids = stale.map((r) => r.id);
+    await ctx.db
+      .delete(schema.signalHoldoutAssignments)
+      .where(and(eq(schema.signalHoldoutAssignments.tenantId, ctx.tenantId), inArray(schema.signalHoldoutAssignments.id, ids)));
+    purged += ids.length;
+  }
+  return purged;
+}
+
 /** Resolve an audience definition's member ids: tag leaves over customers,
  *  prospect leaves over SIGNAL's own prospects, a lookalike leaf over its
  *  member snapshot, intersected under `all` and joined under `any`. Anything
@@ -302,8 +379,18 @@ export async function audienceMemberIds(ctx: Ctx, audienceId: string): Promise<s
       )
     );
   }
-  const reason = leaves.find((l) => l.field === "prospect.reason");
-  if (reason) {
+  const reasonLeaves = leaves.filter((l) => l.field === "prospect.reason");
+  // An `any` audience listing several reasons is a union, so it resolves as ONE ranked query
+  // spanning all of them (spec §3.6: rank = score × value × uplift can only reorder anything
+  // when the segments share one ordered list — the resolver's own union semantics; the old
+  // first-leaf-only read silently dropped every reason past the first. ADR-0131 M1). Under
+  // `all` several reason leaves are degenerate — no row carries two reasons — and stay
+  // first-leaf-only, exactly as before.
+  const reasons =
+    any && reasonLeaves.length > 1
+      ? reasonLeaves.map((l) => l.value as string)
+      : reasonLeaves.slice(0, 1).map((l) => l.value as string);
+  if (reasons.length) {
     const floor = leaves.find((l) => l.field === "prospect.score")?.value as number | undefined;
     const open = and(eq(schema.signalProspects.tenantId, ctx.tenantId), inArray(schema.signalProspects.state, ["open", "contacted"]));
     // ADR-0130: the sweep sends up to a cap per tick, so the order IS the
@@ -328,6 +415,32 @@ export async function audienceMemberIds(ctx: Ctx, audienceId: string): Promise<s
           when ${schema.signalProspects.estAnnualPremiumMinor} * 2 <= ${median} then 0.5
           else ${schema.signalProspects.estAnnualPremiumMinor} * 1.0 / ${median} end)`
       : schema.signalProspects.score;
+    // ADR-0131 M1 (spec §3.6): the measured-uplift weight of each reason this query spans —
+    // sparse, so a cold start (empty log, underpowered segments, bps 0, failing readout) is an
+    // empty map and the rank expression above is used UNTOUCHED: the rank is exactly ADR-0130,
+    // byte-identical, until a segment clears the floor with a proven lift.
+    const weights = await upliftWeightsByReason(ctx);
+    const earned = (w: number | undefined): w is number => w !== undefined && Number.isFinite(w) && w !== 1;
+    let ranked = rank;
+    if (reasons.length === 1) {
+      // One segment: a uniform positive scalar preserves the order within it (the observable
+      // effect of uplift is across segments, in the multi-reason branch below). The multiply is
+      // kept because spec §3.6 defines the composite; it degenerates to the untouched expression
+      // whenever no weight is earned.
+      const w = weights.get(reasons[0]!);
+      if (earned(w)) ranked = sql`(${rank}) * ${w}`;
+    } else {
+      const cases = reasons.flatMap((r) => {
+        const w = weights.get(r);
+        return earned(w) ? [sql`when ${r} then ${w}`] : [];
+      });
+      if (cases.length) {
+        // Reason keys and weights enter through drizzle parameter binding — tenant-authored
+        // strings are never concatenated into SQL. A segment without an earned weight falls
+        // through to 1.0. The tie-break is untouched: customerId, ascending.
+        ranked = sql`(${rank}) * (case ${schema.signalProspects.reason} ${sql.join(cases, sql` `)} else 1.0 end)`;
+      }
+    }
     sets.push(
       await paged((offset) =>
         ctx.db
@@ -336,11 +449,13 @@ export async function audienceMemberIds(ctx: Ctx, audienceId: string): Promise<s
           .where(
             and(
               open,
-              eq(schema.signalProspects.reason, reason.value as string),
+              reasons.length === 1
+                ? eq(schema.signalProspects.reason, reasons[0]!)
+                : inArray(schema.signalProspects.reason, reasons),
               floor === undefined ? undefined : gte(schema.signalProspects.score, floor)
             )
           )
-          .orderBy(desc(rank), schema.signalProspects.customerId)
+          .orderBy(desc(ranked), schema.signalProspects.customerId)
           .limit(PAGE)
           .offset(offset)
       )
@@ -606,6 +721,15 @@ export async function runAcquisitionSweep(
   } = {}
 ): Promise<SendOutcome> {
   const outcome: SendOutcome = { sent: 0, pendingApproval: 0, skippedQuietHours: 0, skippedCap: 0, droppedFlagged: 0 };
+  // Retention janitor (spec §8), BEFORE the quiet-hours return: a purge is not a send, and the
+  // quiet ticks are exactly when the log keeps growing. Bounded per tick, tenant-scoped, and a
+  // failure changes nothing about who may be contacted — so it is swallowed rather than allowed
+  // to kill the sweep (this engine has no logging convention; the next tick retries).
+  try {
+    await purgeExpiredAssignments(ctx);
+  } catch {
+    // intentionally silent
+  }
   if (inQuietHours(ctx.now, ctx.policy.timezone)) return outcome;
 
   const campaigns = await acquisitionCampaigns(ctx);
