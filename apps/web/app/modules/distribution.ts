@@ -304,6 +304,7 @@ export const distribution: WorkspaceSpec = {
     {
       key: "channels",
       api: "/v1/dist/channels",
+      softDelete: true,
       read: "dist:channels:read",
       create: "dist:channels:write",
       update: "dist:channels:write",
@@ -363,6 +364,7 @@ export const distribution: WorkspaceSpec = {
     {
       key: "offerings",
       api: "/v1/dist/offerings",
+      softDelete: true,
       read: "dist:offerings:read",
       create: "dist:offerings:write",
       update: "dist:offerings:write",
@@ -536,7 +538,6 @@ export const distribution: WorkspaceSpec = {
       key: "commission-entries",
       api: "/v1/dist/commission-entries",
       read: "dist:commissions:read",
-      update: "dist:commissions:adjust",
       sort: "earnedAt",
       // Reversing an entry is not a field edit: it writes a second, negated
       // entry and needs the figures and a reason in front of the actor first,
@@ -587,22 +588,6 @@ export const distribution: WorkspaceSpec = {
       // No create form: an entry is accrued by `POST /commission-entries/accrue`
       // and reversed by `/:id/clawback`, never typed in (CLAUDE.md §12). The
       // amounts stay read-only here — an adjustment is an approval, not an edit.
-      editable: [
-        {
-          name: "state",
-          type: "select",
-          options: [
-            "accrued",
-            "invoiced",
-            "received",
-            "payable",
-            "paid",
-            "clawed_back",
-            "disputed",
-            "written_off"
-          ]
-        }
-      ]
     },
     {
       key: "next-best-offers",

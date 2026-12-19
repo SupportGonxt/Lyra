@@ -354,14 +354,11 @@ export default function ModuleList() {
   const tabs = visibleTabs(spec, permissions);
   const rows = loaded.rows;
 
-  // Nothing in the spec says whether a resource has a `deletedAt` column, so
-  // the actor's `remove` permission stands in for soft-deletability: the API
-  // only registers restore for soft-deleting resources and gates both the
-  // `?deleted` list and the restore route on exactly this permission
-  // (apps/api/src/crud.ts). A hard-deleting resource answers 400, so the toggle
-  // is offered only to the actor who could have caused a deletion in the first
-  // place. Add a `softDelete` flag to ResourceSpec if that ever proves too wide.
-  const canRestore = Boolean(tab.remove && held.has(tab.remove));
+  // Only a soft-deleting resource registers restore and answers `?deleted=1`
+  // (apps/api/src/crud.ts: a hard-delete resource is a 400, not an empty list),
+  // so the spec says so and the toggle follows it. remove alone is not enough:
+  // before `softDelete` existed the toggle was offered wherever remove was held.
+  const canRestore = Boolean(tab.remove && held.has(tab.remove) && tab.softDelete);
   const deletedView = loaded.deleted;
   // Whether this actor can create here at all. The empty state and the panel
   // itself must agree: telling a reader without `tab.create` to "create the

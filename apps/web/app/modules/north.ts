@@ -343,9 +343,9 @@ export const north: WorkspaceSpec = {
       key: "briefings",
       api: "/v1/north/briefings",
       read: "north:briefings:read",
-      // The narrative is drafted by the model; a human only asks for it and
-      // approves it, which is exactly the two permissions below.
-      create: "north:briefings:generate",
+      // The narrative is drafted by the model; asking for one is a POST to
+      // /briefings/generate, which the bespoke /north/brief screen owns. Here a
+      // human only approves, through the update below.
       update: "north:briefings:approve",
       sort: "date",
       order: "desc",
@@ -368,11 +368,6 @@ export const north: WorkspaceSpec = {
         { name: "aiAuditId", type: "text" },
         { name: "approvedBy", type: "text" },
         { name: "publishedAt", type: "datetime", sortable: true }
-      ],
-      fields: [
-        { name: "date", type: "text", required: true },
-        { name: "audience", type: "select", options: ["exec", "board", "investor"] },
-        { name: "locale", type: "text" }
       ],
       editable: [{ name: "status", type: "select", options: ["draft", "review", "published"] }]
     },

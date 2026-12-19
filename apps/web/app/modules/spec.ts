@@ -172,6 +172,13 @@ export interface ResourceSpec {
   create?: string;
   update?: string;
   remove?: string;
+  /**
+   * The resource soft-deletes: the API registers `POST …/{id}/restore`, and the
+   * list answers `?deleted=1`. Without this the shell cannot tell a soft-delete
+   * resource from a hard-delete one, and a hard-delete resource answers 400 to
+   * that query — so the deleted view is offered only when this is true.
+   */
+  softDelete?: boolean;
   columns: readonly ColumnSpec[];
   /** Passed as `?q=`; only resources registered `searchable` in the API honour it. */
   search?: boolean;
@@ -399,6 +406,17 @@ export function visibleTabs(spec: WorkspaceSpec, permissions: readonly string[])
  * Actions this actor may take. Withholding is absence, not a disabled button —
  * the same rule the tabs and the create panel follow. The API re-checks.
  */
+/**
+ * The i18n key of the delete confirm that tells the truth about this tab.
+ * Only a soft-delete tab registers `POST /{id}/restore`; on every other tab,
+ * promising "can be restored by an administrator" is a lie in user-facing
+ * words — the dead claims-create declaration's twin (§63.3). module.tsx gates
+ * the deleted view on the same flag.
+ */
+export function deleteConfirmKey(tab: { softDelete?: boolean }): "common.deleteConfirm" | "common.deleteConfirmHard" {
+  return tab.softDelete ? "common.deleteConfirm" : "common.deleteConfirmHard";
+}
+
 export function visibleActions(
   tab: ResourceSpec,
   permissions: readonly string[]

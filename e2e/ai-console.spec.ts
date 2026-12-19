@@ -28,6 +28,15 @@ import { loginAsComplianceOfficer, pickPersona } from "./fixtures.js";
 // that by creating its own uniquely-timestamped row; this one can't, so it
 // self-heals to "active" first rather than assuming the seed's baseline.
 test("J-A3 compliance officer pauses an agent with a reason, admin resumes it @journey:J-A3", async ({ browser }) => {
+  // Two cold browser contexts that each log in and compile the bespoke
+  // /admin/ai/console graph. On the loaded local runner of 2026-12-18 (load
+  // average 19 across the suite on 8 cores) the trace showed the journey
+  // healthy — the admin's paused-check resolved at 44s, the compliance
+  // officer's pause click landed at ~101s and the "موقوف" badge at 111.8s —
+  // and the 120s budget expired with the resume leg still ahead. The same
+  // pathology J-O1 cites (ops.spec.ts:17): triple the budget for this
+  // journey, not for the suite.
+  test.slow();
   const reason = `J-A3-${Date.now()} runaway briefing spend, pausing pending investigation`;
 
   const admin = await browser.newContext();

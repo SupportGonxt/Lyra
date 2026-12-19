@@ -25,6 +25,7 @@ import { runBudgetAutopilot } from "./engines/signal-autopilot.js";
 import { runSpendWatch } from "./engines/signal-watch.js";
 import { pullAdSpend, spendPullWindow } from "./engines/signal-ad-platforms.js";
 import { exportConversions } from "./engines/signal-conversions.js";
+import { decayProspectScores } from "./engines/signal-prospects.js";
 import { runAcquisitionSweep } from "./engines/signal-outreach.js";
 import { openerFor as aeoOpener, sampleAeoCitations } from "./engines/signal-aeo-monitor.js";
 import { sweepQaScores } from "./engines/orbit-qa.js";
@@ -34,6 +35,7 @@ import { notifyUrgentWatch, runWatch } from "./engines/scout-watch.js";
 import { gatherSentinelInput, runAletheiaSentinel } from "./engines/aletheia-sentinel.js";
 import { nightlyBriefing } from "./engines/narrator.js";
 import { expireQuoteRequests } from "./engines/dist-quote-expiry.js";
+import { expireOffers } from "./engines/nbo.js";
 import { sweepRetention } from "./engines/compliance-retention.js";
 import { COOKIE, allTenants, authRoutes, ctxFor, db, pruneSessions, scheduledConfig } from "./auth.js";
 import { mountAll } from "./crud.js";
@@ -318,10 +320,16 @@ export default {
             // consent gate → approval gate → send → lead touch. Quiet hours
             // and the weekly frequency cap are enforced inside the sweep; the
             // tick is just the clock that runs it.
+            // ADR-0091: age the hand-set priors before the sweep ranks on them. A prior that
+            // never decays says a two-year-old lapsed quote is present intent.
+            if (on("signal")) await decayProspectScores(ctx);
             if (on("signal")) await runAcquisitionSweep(ctx, gatewayFor(env), { env });
             // A comparison past its validity lapses and says so; SIGNAL hears it
             // as a prospect (ADR-0091) on the next drain.
             if (on("dist")) await expireQuoteRequests(ctx);
+            // Offers past their TTL stop counting against the per-request cap. Its own doc
+            // called it "cron sweep" while nothing called it at all, so the cap only ever grew.
+            if (on("dist")) await expireOffers(ctx);
             await runDueSchedules(ctx, env.FILES, env.BROWSER);
             // A delegation that has run out must stop showing as active, or every
             // admin screen lies about who currently holds the authority to approve.

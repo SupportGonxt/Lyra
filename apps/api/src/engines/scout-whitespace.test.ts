@@ -370,3 +370,98 @@ describe("cold start: a 12-month export yields a first Radar", () => {
     expect(ranked.length).toBeGreaterThanOrEqual(5);
   });
 });
+
+/* ------------------------------------------------- demand is per request, not per insurer */
+//
+// A quote request fans out to a panel; each insurer's answer is its own row. Counting rows
+// made demand a function of how wide the panel was, and the Radar's vertical axis is this
+// number — so a broadly-routed category outranked one with more actual shoppers.
+
+describe("sweepWhitespace — panel fan-out does not inflate demand", () => {
+  /** `requests` shoppers, each fanned out to `panel` insurers. */
+  async function seedFanOut(category: string, requests: number, panel: number, at: number): Promise<void> {
+    const productId = newId("prd", at);
+    await ctx.db.insert(schema.products).values({
+      id: productId,
+      tenantId,
+      line: category,
+      nameJson: JSON.stringify({ en: category }),
+      createdAt: at,
+      updatedAt: at
+    } as never);
+    // One offering per panel slot: `(request_id, offering_id)` is unique, so five insurers
+    // answering one request need five offerings, not one offering answered five times.
+    const offeringIds = Array.from({ length: panel }, (_, j) => newId("off", at + j));
+    await ctx.db.insert(schema.distOfferings).values(
+      offeringIds.map((id, j) => ({
+        id,
+        tenantId,
+        productId,
+        providerId: `prov_${j}`,
+        code: `FAN-${category}-${j}`,
+        nameJson: JSON.stringify({ en: category }),
+        currency: "AED",
+        effectiveFrom: at,
+        createdAt: at,
+        updatedAt: at
+      })) as never
+    );
+
+    const rows = Array.from({ length: requests }, (_, i) => ({
+      requestId: newId("qr", at + i),
+      customerId: `fan_${category}_${i}`
+    }));
+    await ctx.db.insert(schema.distQuoteRequests).values(
+      rows.map((r) => ({
+        id: r.requestId,
+        tenantId,
+        customerId: r.customerId,
+        channelId: "chn_test",
+        productId,
+        inputsJson: "{}",
+        currency: "AED",
+        state: "complete",
+        createdAt: at,
+        updatedAt: at
+      })) as never
+    );
+    // The same request answered `panel` times.
+    await ctx.db.insert(schema.distQuoteResponses).values(
+      rows.flatMap((r, i) =>
+        Array.from({ length: panel }, (_, j) => ({
+          // The seed must vary with BOTH indices: a per-j seed repeats the same id for every
+          // request and collides on the primary key.
+          id: newId("qs", at + i * panel + j),
+          tenantId,
+          requestId: r.requestId,
+          offeringId: offeringIds[j]!,
+          providerId: `prov_${j}`,
+          state: "quoted",
+          premiumMinor: 100_000,
+          currency: "AED",
+          createdAt: at,
+          updatedAt: at
+        }))
+      ) as never
+    );
+  }
+
+  it("weighs two categories equally when they have the same shoppers but different panels", async () => {
+    // Same 20 shoppers each; one category's request went to 1 insurer, the other's to 5.
+    await seedFanOut("cyber", 20, 1, ctx.now);
+    await seedFanOut("gadget", 20, 5, ctx.now);
+    const { gw } = stubbedGateway({ replies: ["Demand description.", "Demand description."] });
+
+    await sweepWhitespace(ctx, gw);
+
+    const rows = await ctx.db
+      .select({ category: schema.scoutWhitespaces.category, demand: schema.scoutWhitespaces.demandEstimate })
+      .from(schema.scoutWhitespaces);
+    const cyber = rows.find((r) => r.category === "cyber");
+    const gadget = rows.find((r) => r.category === "gadget");
+    expect(cyber).toBeDefined();
+    expect(gadget).toBeDefined();
+    // 20 requests against 100 responses. Before the fix gadget read five times the demand.
+    expect(gadget!.demand).toBe(cyber!.demand);
+  });
+});

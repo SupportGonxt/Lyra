@@ -9,8 +9,7 @@ import {
   parseCampaignPlan,
   type CampaignPlan,
   type CampaignPlanEvidence,
-  type PlanAudience
-} from "./campaign-plan.js";
+  type PlanAudience, deriveBaseProbability, clampToDerived } from "./campaign-plan.js";
 import { promptNouns } from "./vocabulary.js";
 import { knowledgeBlock } from "./knowledge.js";
 
@@ -524,5 +523,116 @@ describe("creativeContextLines", () => {
 
   it("joins every channel, so the copy knows it is writing for more than one", () => {
     expect(creativeContextLines(plan, "Broad build", null)).toContain("Channels: display, youtube");
+  });
+});
+
+/* --------------------------------------- the derived probability (never estimated) */
+//
+// The planner used to report its own estimate. The acquisition simulation measured what
+// that cost: it said 38/26/24 where the panel scored 18/13/12 — ranking right, magnitude
+// roughly 2x optimistic, and a marketer asked to fund a number nobody derived.
+const ev = (over: Record<string, unknown> = {}) => ({
+  subject: "motor whitespace", objective: "acq", proposition: null,
+  momentum: 60, signalCount: 12, coverage: 40, competitionScore: 30, bookSize: 500,
+  audience: null, ...over
+}) as never;
+
+describe("deriveBaseProbability", () => {
+  it("is deterministic — the same evidence gives the same base", () => {
+    expect(deriveBaseProbability(ev()).probability).toBe(deriveBaseProbability(ev()).probability);
+  });
+
+  it("moves with the evidence, in the right direction", () => {
+    const strong = deriveBaseProbability(ev({ momentum: 90, competitionScore: 10, coverage: 10 })).probability;
+    const weak = deriveBaseProbability(ev({ momentum: 10, competitionScore: 90, coverage: 90 })).probability;
+    expect(strong).toBeGreaterThan(weak);
+  });
+
+  it("treats an unmeasured factor as neutral and says so", () => {
+    const d = deriveBaseProbability(ev({ momentum: null, competitionScore: null, coverage: null }));
+    expect(d.basis.join(" ")).toContain("unmeasured");
+    expect(d.basis.join(" ")).toContain("neutral 50");
+  });
+
+  it("never claims more than 85 or less than 5", () => {
+    // Three unmeasured factors can support neither certainty nor hopelessness.
+    expect(deriveBaseProbability(ev({ momentum: 100, competitionScore: 0, coverage: 0 })).probability).toBeLessThanOrEqual(85);
+    expect(deriveBaseProbability(ev({ momentum: 0, competitionScore: 100, coverage: 100 })).probability).toBeGreaterThanOrEqual(5);
+  });
+
+  it("names every input in its basis, so the number is inspectable", () => {
+    const b = deriveBaseProbability(ev()).basis.join(" ");
+    for (const k of ["momentum", "competitionScore", "coverage", "bookSize"]) expect(b).toContain(k);
+  });
+});
+
+describe("clampToDerived", () => {
+  it("caps an optimistic estimate at the band above the base", () => {
+    // This is the defect: an invented 80 on a base of 40.
+    expect(clampToDerived(80, 40)).toBe(55);
+  });
+
+  it("does NOT raise a pessimistic estimate — that would be the clamp inventing confidence", () => {
+    // The first version had a symmetric band and raised 27 to 35 on a base of 50.
+    expect(clampToDerived(27, 50)).toBe(27);
+  });
+
+  it("leaves an estimate inside the band alone", () => {
+    expect(clampToDerived(45, 40)).toBe(45);
+  });
+
+  it("keeps the global floor", () => {
+    expect(clampToDerived(2, 5)).toBe(5);
+  });
+});
+
+/* -------------------------------------------------- a prior needs evidence */
+//
+// One unmeasured factor contributing a neutral 50 is smoothing: the other two say something.
+// Three unmeasured factors contributing 50 each is not a prior — it is the arithmetic
+// 0.45*50 + 0.30*50 + 0.25*50 = 50, and presenting it as derived from evidence is the failure
+// this layer exists to prevent.
+
+describe("deriveBaseProbability — anchoring", () => {
+  it("is anchored when at least one axis was measured", () => {
+    const d = deriveBaseProbability(ev({ momentum: 70, competitionScore: null, coverage: null }));
+    expect(d.measured).toBe(1);
+    expect(d.anchored).toBe(true);
+    expect(d.unmeasuredAxes).toEqual(["competitionScore", "coverage"]);
+  });
+
+  it("is anchored when everything was measured", () => {
+    const d = deriveBaseProbability(ev({ momentum: 70, competitionScore: 30, coverage: 40 }));
+    expect(d.measured).toBe(3);
+    expect(d.anchored).toBe(true);
+    expect(d.unmeasuredAxes).toEqual([]);
+  });
+
+  it("is NOT anchored when nothing was measured, and says so in its basis", () => {
+    const d = deriveBaseProbability(ev({ momentum: null, competitionScore: null, coverage: null }));
+    expect(d.measured).toBe(0);
+    expect(d.anchored).toBe(false);
+    // The basis must not let 50 read as a finding.
+    expect(d.basis.join(" ")).toContain("no evidence axis measured");
+    expect(d.basis.join(" ")).toContain("not a posterior");
+  });
+});
+
+describe("clampToDerived — against an unanchored base", () => {
+  it("does not cap an estimate against a base that came from no evidence", () => {
+    // The base of 50 here is three neutral defaults. Capping 80 at 65 would assert that 65
+    // is evidence-supported when nothing was measured.
+    expect(clampToDerived(80, 50, { anchored: false })).toBe(80);
+  });
+
+  it("still refuses to claim impossibility", () => {
+    expect(clampToDerived(2, 50, { anchored: false })).toBe(5);
+    expect(clampToDerived(100, 50, { anchored: false })).toBe(85);
+  });
+
+  it("caps exactly as before when the base is anchored", () => {
+    expect(clampToDerived(80, 40, { anchored: true })).toBe(55);
+    // Default is anchored, so existing callers are unchanged.
+    expect(clampToDerived(80, 40)).toBe(55);
   });
 });

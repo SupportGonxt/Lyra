@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
-import { ATTRIBUTION_CONFIDENCE, cacRange, poissonCdf, poissonInterval } from "./attribution-range.js";
+import { ATTRIBUTION_CONFIDENCE, cacRange, normalQuantile, poissonCdf, poissonInterval, proportionRange } from "./attribution-range.js";
 
 // docs/17 SIG-057, ADR-0109: cost per acquisition reported as a range whose
 // method is named. The reference values are Garwood's exact Poisson interval
@@ -222,5 +222,54 @@ describe("cacRange", () => {
         expect((big.high! - big.low) / big.point).toBeLessThan((small.high! - small.low) / small.point);
       })
     );
+  });
+});
+
+describe("normalQuantile", () => {
+  it("reproduces the textbook quantiles", () => {
+    expect(normalQuantile(0.975)).toBeCloseTo(1.959964, 5);
+    expect(normalQuantile(0.995)).toBeCloseTo(2.575829, 5);
+    expect(normalQuantile(0.5)).toBe(0);
+    expect(normalQuantile(0.025)).toBeCloseTo(-1.959964, 5);
+  });
+
+  it("refuses a probability outside (0, 1)", () => {
+    expect(() => normalQuantile(0)).toThrow(RangeError);
+    expect(() => normalQuantile(1)).toThrow(RangeError);
+  });
+});
+
+describe("proportionRange", () => {
+  it("does not present one conversion in twenty as a 500bps measurement", () => {
+    const range = proportionRange(1, 20)!;
+    expect(range.point).toBeCloseTo(0.05, 10);
+    // The point is 500bps. The honest statement is the bracket around it.
+    expect(range.low * 10_000).toBeGreaterThan(0);
+    expect(range.low * 10_000).toBeLessThan(150);
+    expect(range.high * 10_000).toBeGreaterThan(2_000);
+    expect(range.method).toBe("wilson_score");
+  });
+
+  it("narrows as the evidence grows", () => {
+    const thin = proportionRange(1, 20)!;
+    const thick = proportionRange(100, 2_000)!;
+    expect(thick.high - thick.low).toBeLessThan(thin.high - thin.low);
+  });
+
+  it("keeps the bounds inside [0, 1] without clipping a real interior value", () => {
+    const none = proportionRange(0, 20)!;
+    expect(none.low).toBe(0);
+    expect(none.high).toBeGreaterThan(0);
+    expect(none.high).toBeLessThan(1);
+
+    const all = proportionRange(20, 20)!;
+    expect(all.high).toBe(1);
+    expect(all.low).toBeGreaterThan(0);
+  });
+
+  it("returns null with nothing to measure, and refuses impossible counts", () => {
+    expect(proportionRange(0, 0)).toBeNull();
+    expect(() => proportionRange(5, 3)).toThrow(RangeError);
+    expect(() => proportionRange(-1, 3)).toThrow(RangeError);
   });
 });

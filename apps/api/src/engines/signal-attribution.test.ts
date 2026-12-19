@@ -187,6 +187,37 @@ describe("acquisitionCostRange", () => {
     await onBindIssued(ctx, issuedEvent(customerId, `pol_${customerId}`));
   }
 
+  it("scopes BOTH sides of the ratio to the currency asked for", async () => {
+    // Spend is split across two currencies and so are the binds. Filtering spend alone would
+    // divide AED spend by every currency's binds and report an acquisition cost that is too
+    // low by exactly the foreign share.
+    await spend("meta", 60_000, "AED");
+    await spend("meta", 40_000, "USD");
+    await recordTouch(ctx, { touchType: "bind", channel: "meta", customerId: "cus_aed", valueMinor: 1_000, currency: "AED" });
+    await recordTouch(ctx, { touchType: "bind", channel: "meta", customerId: "cus_usd", valueMinor: 1_000, currency: "USD" });
+
+    const aed = await acquisitionCostRange(ctx, { since: 0, until: ctx.now + 1, currency: "AED" });
+    expect(aed.spendMinor).toBe(60_000);
+    // One bind, not two.
+    expect(aed.binds).toBe(1);
+    expect(aed.bindsWithUnknownCurrency).toBe(0);
+
+    const usd = await acquisitionCostRange(ctx, { since: 0, until: ctx.now + 1, currency: "USD" });
+    expect(usd.spendMinor).toBe(40_000);
+    expect(usd.binds).toBe(1);
+  });
+
+  it("excludes a bind of unknown currency rather than assuming it matched", async () => {
+    await spend("meta", 60_000, "AED");
+    await recordTouch(ctx, { touchType: "bind", channel: "meta", customerId: "cus_aed", valueMinor: 1_000, currency: "AED" });
+    await recordTouch(ctx, { touchType: "bind", channel: "meta", customerId: "cus_nocur", valueMinor: 1_000 });
+
+    const out = await acquisitionCostRange(ctx, { since: 0, until: ctx.now + 1, currency: "AED" });
+    // Counting it would understate cost; excluding it silently would hide the narrowing.
+    expect(out.binds).toBe(1);
+    expect(out.bindsWithUnknownCurrency).toBe(1);
+  });
+
   it("prices the whole of SIGNAL with the exact Poisson interval and no credit envelope", async () => {
     await spend("meta", 60_000);
     await spend("google", 40_000);
@@ -292,5 +323,82 @@ describe("acquisitionCostRange", () => {
       expect((await get(["signal:attribution:read"], "?since=abc")).status).toBe(400);
       expect((await get(["signal:attribution:read"], "?since=10&until=5")).status).toBe(400);
     });
+  });
+});
+
+/* --------------------------------------------------- touches are not people */
+//
+// The funnel counted touches and called them reach. A person who saw four campaigns is four
+// impressions and one human, and every decision downstream — conversion rate, cost per lead,
+// how big the audience was — is about humans.
+
+describe("funnelByCampaign — people against touches", () => {
+  it("counts one person seen three times as three touches and one person", async () => {
+    await recordTouch(ctx, { touchType: "impression", channel: "meta", campaignId: "cmp_1", customerId: "cus_1" });
+    await recordTouch(ctx, { touchType: "impression", channel: "meta", campaignId: "cmp_1", customerId: "cus_1" });
+    await recordTouch(ctx, { touchType: "impression", channel: "meta", campaignId: "cmp_1", customerId: "cus_1" });
+
+    const [row] = await funnelByCampaign(ctx, ctx.now - 1_000, ctx.now + 1_000);
+    expect(row!.impressions).toBe(3);
+    expect(row!.people.impressions).toBe(1);
+  });
+
+  it("reports touches with no identity instead of counting each as a person", async () => {
+    await recordTouch(ctx, { touchType: "impression", channel: "meta", campaignId: "cmp_1" });
+    await recordTouch(ctx, { touchType: "impression", channel: "meta", campaignId: "cmp_1" });
+
+    const [row] = await funnelByCampaign(ctx, ctx.now - 1_000, ctx.now + 1_000);
+    expect(row!.impressions).toBe(2);
+    // No customer id and no anon id: not evidence of anybody.
+    expect(row!.people.impressions).toBe(0);
+    expect(row!.unidentifiable).toBe(2);
+  });
+
+  it("de-duplicates an anonymous visitor the same way it de-duplicates a customer", async () => {
+    await recordTouch(ctx, { touchType: "visit", channel: "meta", campaignId: "cmp_1", anonId: "anon_1" });
+    await recordTouch(ctx, { touchType: "visit", channel: "meta", campaignId: "cmp_1", anonId: "anon_1" });
+    await recordTouch(ctx, { touchType: "visit", channel: "meta", campaignId: "cmp_1", anonId: "anon_2" });
+
+    const [row] = await funnelByCampaign(ctx, ctx.now - 1_000, ctx.now + 1_000);
+    expect(row!.visits).toBe(3);
+    expect(row!.people.visits).toBe(2);
+  });
+
+  it("does not make per-campaign people add up, because the same person appears in both", async () => {
+    await recordTouch(ctx, { touchType: "lead", channel: "meta", campaignId: "cmp_1", customerId: "cus_1" });
+    await recordTouch(ctx, { touchType: "lead", channel: "meta", campaignId: "cmp_2", customerId: "cus_1" });
+
+    const rows = await funnelByCampaign(ctx, ctx.now - 1_000, ctx.now + 1_000);
+    expect(rows).toHaveLength(2);
+    // Each campaign genuinely reached one person...
+    expect(rows.map((r) => r.people.leads)).toEqual([1, 1]);
+    // ...but adding them says two people were reached, and only one was. The figure is
+    // per-campaign by construction and may never be summed across campaigns.
+    expect(rows.reduce((n, r) => n + r.people.leads, 0)).toBe(2);
+  });
+});
+
+describe("funnelByCampaign — one person across an anonymous and a signed-in id", () => {
+  it("counts a visitor who later signed in as ONE person, not two", async () => {
+    // The browser first, under an anonymous id.
+    await recordTouch(ctx, { touchType: "visit", channel: "meta", campaignId: "cmp_1", anonId: "anon_9" });
+    await recordTouch(ctx, { touchType: "visit", channel: "meta", campaignId: "cmp_1", anonId: "anon_9" });
+    // The same person, now known, on a later touch that carries both ids.
+    ctx = await makeCtx(ctx.now + 5_000);
+    await recordTouch(ctx, { touchType: "visit", channel: "meta", campaignId: "cmp_1", customerId: "cus_9", anonId: "anon_9" });
+
+    const [row] = await funnelByCampaign(ctx, 0, ctx.now + 1);
+    expect(row!.visits).toBe(3);
+    // `coalesce(customer_id, anon_id)` without linking reported 2 here: `a:anon_9` and
+    // `c:cus_9` were two different people.
+    expect(row!.people.visits).toBe(1);
+  });
+
+  it("still counts two genuinely different browsers as two people", async () => {
+    await recordTouch(ctx, { touchType: "visit", channel: "meta", campaignId: "cmp_1", anonId: "anon_a" });
+    await recordTouch(ctx, { touchType: "visit", channel: "meta", campaignId: "cmp_1", anonId: "anon_b" });
+
+    const [row] = await funnelByCampaign(ctx, 0, ctx.now + 1);
+    expect(row!.people.visits).toBe(2);
   });
 });

@@ -142,6 +142,41 @@ export interface RegulatorDef {
   scope: RegulatorScope;
   /** The registration the regulator issued, or null when it is not on file. */
   licenceNumber: string | null;
+  /**
+   * **The legal entity the licence is issued to**, per locale — null when it is not
+   * on file.
+   *
+   * This field exists because a simulation measured what its absence costs. A licence
+   * line naming only the regulator (`«رقم التسجيل ٢٠»`) scored **trust 29/100** and
+   * `knows who holds it` **0/3**; the same line naming the entity scored **trust 53**
+   * and **3/3**. The lift came from the entity, not from the number's format — a
+   * separate test moved Western `20` to Arabic-Indic `٢٠` and changed nothing
+   * (32 vs 31).
+   *
+   * Null is the honest state, not a gap to fill with the brand: "YallaCompare" is a
+   * trading name, and a licence is held by a legal person. `licenceLine` below refuses
+   * rather than printing one for the other.
+   */
+  entityName: { en: string; ar: string } | null;
+  /**
+   * **Where the licence can be checked** — a register, a lookup, a certificate
+   * reference. Null when nothing is on file.
+   *
+   * Also measured: the panel's top remaining objection after the entity was named was
+   * that there was nothing to verify. A register **described in words** without a
+   * pointer made trust *worse* (53 -> 37), so this must be something a reader can act
+   * on, not a claim that a register exists.
+   *
+   * **It must point into the REGULATOR's register, never the brand's own site.** Run 9
+   * put a complete entity-and-register block in front of three Arabic-first respondents
+   * and all three independently rejected `yallacompare.com/licence`: a licence page
+   * hosted by the licensee is the claim repeated, not the claim checked. Arabic trust
+   * rose 23 -> 49 on the block and every respondent said the same ceiling applied —
+   * *"if that last field had sent me to the regulator instead of their own website, B
+   * would be 70 or above."* A self-hosted pointer is worse than no pointer, because it
+   * looks like verification while removing the reader's ability to verify.
+   */
+  registerRef: { en: string; ar: string } | null;
   /** Obligations this licence carries. Descriptive, never an invented rule. */
   obligations: readonly string[];
 }
@@ -161,6 +196,10 @@ export const REGULATORS: readonly RegulatorDef[] = [
     scope: "insurance_broking",
     // Quoted from the client's own About page.
     licenceNumber: "20",
+    // Not on file. A licence is held by a legal person and this record names only a
+    // brand, so the entity must be supplied rather than inferred — see the field docs.
+    entityName: null,
+    registerRef: null,
     obligations: ["commission disclosure", "client money handling", "complaints reporting"]
   },
   {
@@ -168,6 +207,8 @@ export const REGULATORS: readonly RegulatorDef[] = [
     name: { en: "Dubai Health Authority", ar: "هيئة الصحة بدبي" },
     scope: "health_intermediary",
     licenceNumber: "BRK-00045",
+    entityName: null,
+    registerRef: null,
     obligations: ["intermediary registration", "health service provider feedback"]
   }
 ];
@@ -175,13 +216,130 @@ export const REGULATORS: readonly RegulatorDef[] = [
 export const regulatorFor = (key: string): RegulatorDef | null => REGULATORS.find((r) => r.key === key) ?? null;
 
 /**
+ * The catalogue's own short names, mapped to `PRODUCT_LINES` keys.
+ *
+ * **Two vocabularies grew apart and never met.** `PRODUCT_LINES` is keyed the way the
+ * client's navigation reads (`car_insurance`, `travel_insurance`), while `products.line`
+ * in the seeded catalogue stores the short operational form (`motor`, `travel`, `health`).
+ * Nothing joined them, so `regulatorsForProductLine("motor")` returned `[]` — and `[]` is
+ * indistinguishable from "no regulator on file", the answer the four lending lines get
+ * legitimately.
+ *
+ * The consequence was silent and total: **every seeded product resolved to no regulator at
+ * all**, so the licence gate refused for the one product the client actually sells, and the
+ * refusal looked correct. A gate wired to the wrong vocabulary is worse than no gate, because
+ * it reports compliance.
+ *
+ * Resolution only. Nothing stores an alias — a product's `line` stays as the catalogue wrote
+ * it, and this table is the single place the join is declared.
+ */
+export const PRODUCT_LINE_ALIASES: Readonly<Record<string, ProductLineKey>> = {
+  motor: "car_insurance",
+  car: "car_insurance",
+  health: "health_insurance",
+  group_health: "group_health_insurance",
+  life: "life_insurance",
+  home: "home_insurance",
+  travel: "travel_insurance",
+  pet: "pet_insurance"
+};
+
+/** Resolve a line name — canonical key or catalogue alias — to a canonical key. */
+export function canonicalProductLine(line: ProductLineKey | string): ProductLineKey | null {
+  const canonical = (PRODUCT_LINES as Record<string, unknown>)[line];
+  if (canonical) return line as ProductLineKey;
+  return (PRODUCT_LINE_ALIASES as Record<string, ProductLineKey | undefined>)[line] ?? null;
+}
+
+/**
  * Which licence a product line needs — the join that makes "regulated in nine
  * countries" answerable rather than a footnote. Health needs the DHA; everything
  * insurance-shaped needs the broking licence.
  */
-export function regulatorsForProductLine(line: ProductLineKey): readonly RegulatorDef[] {
-  const scope = PRODUCT_LINES[line].requiresRegulatorScope;
+export function regulatorsForProductLine(line: ProductLineKey | string): readonly RegulatorDef[] {
+  // **`line` arrives from a database column, not from the type system.**
+  //
+  // `signal_creatives.product_line` is `text()`, and `brief.productLine` is whatever a
+  // caller stored — so this receives values that are not `ProductLineKey` in practice.
+  // The first version indexed `PRODUCT_LINES[line]` unguarded and threw
+  // `TypeError: Cannot read properties of undefined (reading 'requiresRegulatorScope')`
+  // on any unrecognised value, which then surfaced as `PartialCreativesError` two
+  // frames away in creative generation. A lookup keyed by a string must answer for
+  // strings it has never seen.
+  //
+  // Returning `[]` is the correct answer and not a silent failure: **no regulator
+  // covers a line the platform does not know**, which is the same refusal the four
+  // lending lines get for having no regulator on file. It is what `seedAuthorisations`
+  // already relies on — a regulator with no number seeds nothing.
+  const canonical = canonicalProductLine(line);
+  const scope = (
+    PRODUCT_LINES as Record<string, { requiresRegulatorScope?: RegulatorDef["scope"] | null } | undefined>
+  )[canonical ?? line]?.requiresRegulatorScope;
   return scope ? REGULATORS.filter((r) => r.scope === scope) : [];
+}
+
+/**
+ * A licence line for a creative or a footer — **or a refusal, with the reason.**
+ *
+ * A simulation of the acquisition output measured this precisely. The version that
+ * named only the regulator — `«وسيط تأمين مرخّص — مصرف الإمارات... رقم التسجيل ٢٠»` —
+ * scored **trust 29/100** and, asked "does it tell you which company the licence
+ * belongs to?", answered **0/3**. Naming the legal entity took the same line to
+ * **trust 53** and **3/3**. The lift was the entity; a separate test that changed only
+ * the numeral form (`20` -> `٢٠`) moved trust from 32 to 31, i.e. nothing.
+ *
+ * So the entity is the part that matters and the part this record does not have. The
+ * function therefore returns `text: null` with a reason rather than falling back to the
+ * brand — **"YallaCompare" is a trading name and a licence is held by a legal person**,
+ * and printing one where the other belongs is the same class of error as printing a
+ * health-authority registration on a motor policy, which a live campaign did once.
+ *
+ * `registerRef` is optional. Its absence does not refuse the line, because a complete
+ * licence line without a pointer is still true; but it is reported in `missing` so a
+ * caller can see what a reader would have no way to check.
+ */
+export interface LicenceLine {
+  locale: "en" | "ar";
+  /** The finished line, or null when this record cannot produce an honest one. */
+  text: string | null;
+  /** Why it refused. Null when it produced a line. */
+  reason: string | null;
+  /** What was absent. Empty when nothing was. */
+  missing: readonly string[];
+}
+
+export function licenceLine(regulator: RegulatorDef, locale: "en" | "ar" = "en"): LicenceLine {
+  const missing: string[] = [];
+  if (!regulator.licenceNumber) missing.push("licenceNumber");
+  if (!regulator.entityName) missing.push("entityName");
+  if (!regulator.registerRef) missing.push("registerRef");
+
+  if (!regulator.licenceNumber || !regulator.entityName) {
+    return {
+      locale,
+      text: null,
+      reason:
+        `cannot render a licence line for "${regulator.key}" in ${locale}: ` +
+        `${missing.filter((m) => m !== "registerRef").join(" and ")} not on file. ` +
+        "A licence is held by a legal person and this record names none, so the line " +
+        "refuses rather than naming the brand — see the field docs on entityName.",
+      missing
+    };
+  }
+
+  const entity = regulator.entityName[locale];
+  const regulatorName = regulator.name[locale];
+  const text =
+    locale === "ar"
+      ? `${entity} — وسيط مرخّص، ${regulatorName}، رقم التسجيل ${regulator.licenceNumber}`
+      : `${entity} — regulated by ${regulatorName}, registration #${regulator.licenceNumber}`;
+
+  return {
+    locale,
+    text: regulator.registerRef ? `${text} — ${regulator.registerRef[locale]}` : text,
+    reason: null,
+    missing
+  };
 }
 
 /* ------------------------------------------- product lines and their process */
@@ -247,7 +405,34 @@ export const PRODUCT_LINES = {
 
 export type ProductLineKey = keyof typeof PRODUCT_LINES;
 
-export const lifecycleFor = (line: ProductLineKey): LifecycleDef => LIFECYCLES[PRODUCT_LINES[line].lifecycle];
+/**
+ * A product line's process — or null when the platform does not know the line.
+ *
+ * **The same trap `regulatorsForProductLine` had, closed before it was sprung.**
+ * `PRODUCT_LINES[line].lifecycle` then `LIFECYCLES[...]` are two unguarded lookups, and
+ * `line` is the same input class in both functions: a value that arrives from a
+ * database column far more often than from the type system. The first caller to pass
+ * one would have got `Cannot read properties of undefined (reading 'lifecycle')`.
+ *
+ * Nothing calls this today — it is an unread export — so this is a latent trap rather
+ * than a live fault, and it is worth closing precisely because nobody is watching it.
+ *
+ * It returns **null rather than a default lifecycle**, which is the difference from
+ * `regulatorsForProductLine`: `[]` there is a true answer ("no regulator covers a line
+ * the platform does not know"), whereas silently handing back a lifecycle for an
+ * unrecognised line would invent a process. A caller that gets null must decide.
+ */
+export const lifecycleFor = (line: ProductLineKey | string): LifecycleDef | null => {
+  // Same alias resolution as `regulatorsForProductLine`: the two functions take the same
+  // input class, so a fix in one that the other does not share would split the vocabulary
+  // again the moment a caller passes a catalogue name.
+  const canonical = canonicalProductLine(line);
+  const known = (PRODUCT_LINES as Record<string, { lifecycle?: string } | undefined>)[canonical ?? line];
+  const lifecycle = known?.lifecycle;
+  return lifecycle
+    ? ((LIFECYCLES as Record<string, LifecycleDef | undefined>)[lifecycle] ?? null)
+    : null;
+};
 
 /** The lines the platform can carry today: the ones whose process it has. */
 export const supportedProductLines = (): readonly ProductLineKey[] =>

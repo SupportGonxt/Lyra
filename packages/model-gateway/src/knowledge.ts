@@ -21,7 +21,16 @@ import { DEFAULT_PACK, promptNouns, type PromptNouns } from "./vocabulary.js";
 //     prompt's context section and never touches `verifyGroundedness`.
 
 /** What kind of knowledge a fact is, so a caller can take a subset. */
-export type KnowledgeKind = "market" | "product" | "money" | "compliance" | "method" | "metric";
+/**
+ * `shock` is **institutional memory**: a failure this platform has already had, kept so a
+ * model reasons with it rather than rediscovering it. Distinct from `method` (how the work
+ * is done) because the value is in the mistake, not the procedure.
+ *
+ * Every entry below is a **recorded** defect with a source in this repository. None is a
+ * hypothetical, and none is a paraphrase of a model's recollection — the block is context,
+ * so it never has to be citable as evidence, but it still must be true.
+ */
+export type KnowledgeKind = "market" | "product" | "money" | "compliance" | "method" | "metric" | "shock";
 
 export interface KnowledgeFact {
   /** Stable id, `section.subject.detail` — the key a caller selects by. */
@@ -56,6 +65,231 @@ const ASOF = "2026-10-01";
  * a brief that is not generic.
  */
 const GULF_FACTS: readonly KnowledgeFact[] = [
+  /* ------------------------------------------- the platform's own machinery */
+  //
+  // Method, groundedness and the controls, each cited to the code that enforces it.
+  // A model planning acquisition without these writes a plan for a market that cannot
+  // quote, promising automation the approval floor forbids.
+  {
+    key: "market.tradeable.coverage",
+    kind: "market",
+    statement:
+      "Only the UAE is both licensed and rated, so it is the only market that can quote and bind today. Saudi Arabia and Egypt carry applied tax rates but no regulator on file, so they can price and cannot bind. Qatar, Kuwait, Bahrain, Oman, Jordan and Lebanon have neither a rate nor a licence and refuse by design.",
+    source: "operating-model.ts MARKETS (AE regulators ['ae_central_bank','dha']; the other eight status 'ungoverned', regulators []); packages/db/src/tax-rulepack.ts (AE, SA, EG only)",
+    asOf: ASOF,
+    markets: []
+  },
+  {
+    key: "compliance.authorisation.bind",
+    kind: "compliance",
+    statement:
+      "Binding a policy requires an active authorisation for that market and product line. A placement with none on file, or with a suspended, expired or not-yet-valid one, is refused rather than defaulted, and the authorisation register is never populated with a licence the tenant did not supply.",
+    source: "packages/core/src/seed/authorisations.ts; ADR-0125; apps/api/src/routes/axis.ts enforceAuthorisation",
+    asOf: ASOF,
+    markets: []
+  },
+  {
+    key: "method.grounding.context_vs_evidence",
+    kind: "method",
+    statement:
+      "A prompt carries two different things. Knowledge facts are CONTEXT: prose a model may reason from, never added to the groundedness check, so a knowledge fact cannot be cited as though the tenant's data stated it. Evidence is the tenant's own measured numbers, and every figure in an AI output must appear among them.",
+    source: "knowledge.ts:435-438; packages/core/src/narrator-verify.ts:137",
+    asOf: ASOF,
+    markets: []
+  },
+  {
+    key: "method.probability.derived",
+    kind: "method",
+    statement:
+      "A campaign option's probability is computed from evidence — demand momentum, competitive pressure and existing coverage — and the model's own estimate may only raise it to fifteen points above that base, never invent it. A plan whose reasons cite figures the evidence does not contain falls back to the deterministic plan.",
+    source: "packages/model-gateway/src/campaign-plan.ts deriveBaseProbability, clampToDerived",
+    asOf: ASOF,
+    markets: []
+  },
+  {
+    key: "method.licence.refuses",
+    kind: "method",
+    statement:
+      "A licence line is rendered only when the record holds a legal entity and a licence number for that regulator. Where the entity is not on file the platform emits no line at all rather than naming the brand, because a licence is held by a legal person; and the line is keyed to the product line, so a health-intermediary registration can never appear on a motor creative.",
+    source: "operating-model.ts licenceLine, regulatorsForProductLine; packages/core/src/signal-compliance.ts checkLicence",
+    asOf: ASOF,
+    markets: []
+  },
+  {
+    key: "compliance.disclosure.lanes",
+    kind: "compliance",
+    statement:
+      "A mandatory disclosure that is configured and missing from the copy is a hard block. A product line for which no disclosure has been configured is a soft flag into human review, not a block: the copy is not wrong, the tenant is incomplete. A placeholder is not compliance — an unfilled instruction reads as though the disclosure had been made.",
+    source: "packages/core/src/signal-compliance.ts checkDisclosure; ADR-0108",
+    asOf: ASOF,
+    markets: []
+  },
+  {
+    key: "compliance.autonomy.floor",
+    kind: "compliance",
+    statement:
+      "Sixteen actions can never be auto-approved, whatever a tenant's allowlist says: refund, payout, client-money transfer, partner settlement, success fee, manual journal, opening balance, year-end close, write-off, force close, period reopen, remit, surplus, credit note, claim settlement and escrow release. Marketing actions are not on that floor and a tenant may automate them.",
+    source: "packages/core/src/approvals.ts (neverAutoApprove; autoApproveProblem refuses the key)",
+    asOf: ASOF,
+    markets: []
+  },
+  {
+    key: "money.client_money.segregation",
+    kind: "money",
+    statement:
+      "Client money sits in its own account pair — the client-money asset and its matching liability — and the pair the invariant reads by code is 1010 and 2010. A transfer touching either is a dual-control action that can never be automated.",
+    source: "packages/db/src/schema/ledger.ts client_money_pair backfill; packages/core/src/approvals.ts ledger.client_money_transfer",
+    asOf: ASOF,
+    markets: []
+  },
+  {
+    key: "product.lifecycle.two_kinds",
+    kind: "product",
+    statement:
+      "There are two lifecycles, not one. An insurance policy moves quote, bind, policy, renew. A lending application is decided and disbursed — it is never bound, and its artefact is a facility rather than a policy. The seven insurance lines are the ones the platform can carry.",
+    source: "operating-model.ts LIFECYCLES, PRODUCT_LINES, supportedProductLines",
+    asOf: ASOF,
+    markets: []
+  },
+  {
+    key: "method.creative.formats",
+    kind: "method",
+    statement:
+      "Creative is modelled by kind — ad, landing page, email, social and video script — and each carries the product line whose mandatory disclosure it must show, so a disclosure is matched to the asset rather than to the campaign.",
+    source: "packages/db/src/schema/signal.ts:64-67; ADR-0108",
+    asOf: ASOF,
+    markets: []
+  },
+
+  /* ------------------------------------ the client's own published position */
+  //
+  // Sourced from the client's own About page, retrieved 2026-10-16:
+  //   https://yallacompare.com/insurance/egy/en/about-us
+  // These are the facts a model cannot infer and must not recall. Distinct from the
+  // `market.tradeable.coverage` fact below, which describes what the PLATFORM has been
+  // configured with — the two disagree on Egypt, and the disagreement is real.
+  {
+    key: "market.egypt.regulator",
+    kind: "market",
+    statement:
+      "Egypt has a regulator on the client's own published record: GIG SAE, the group's brokerage, is licensed by the Financial Regulatory Authority (FRA) under registration number 10 for the year 2009, and yallacompare itself is registered with the FRA as a price comparison website under registration number 50348.",
+    source: "https://yallacompare.com/insurance/egy/en/about-us (retrieved 2026-10-16)",
+    asOf: "2026-10-16",
+    markets: ["EG"]
+  },
+  {
+    key: "product.group.parent",
+    kind: "product",
+    statement:
+      "The comparison platform sits inside an underwriting group. Gulf Insurance Group acquired a stake in yallacompare, so the group whose cover appears in the comparison also owns part of the site doing the comparing — which makes commission disclosure a structural question, not a matter of tone.",
+    source: "https://gulfinsgroup.com/media/gigs_acquisition_in_yallacompare_-_En_PR_Final.pdf; GIG mark published on https://yallacompare.com/insurance/egy/en/about-us (retrieved 2026-10-16)",
+    asOf: "2026-10-16",
+    markets: []
+  },
+  {
+    key: "product.origin.banking_first",
+    kind: "product",
+    statement:
+      "The business began as a finance comparison site in 2011 and added insurance because banking and insurance are bought together. That is why the catalogue carries four lending lines alongside the insurance ones, and why a lending application is modelled with its own lifecycle rather than as a policy.",
+    source: "https://yallacompare.com/insurance/egy/en/about-us (retrieved 2026-10-16); operating-model.ts PRODUCT_LINES",
+    asOf: "2026-10-16",
+    markets: []
+  },
+  {
+    key: "product.purchase.instant_issue",
+    kind: "product",
+    statement:
+      "The client's own claim is that a customer can buy online and have the policy issued instantly. Instant issuance is therefore part of the product's promise, and anything that implies a callback before cover exists contradicts what the site already tells buyers.",
+    source: "https://yallacompare.com/insurance/egy/en/about-us (retrieved 2026-10-16)",
+    asOf: "2026-10-16",
+    markets: ["AE", "EG"]
+  },
+
+  /* -------------------------------------------------- the measured KPIs */
+  //
+  // The catalogue is the snapshotter's own compute list, not a wish list — every key here
+  // is calculated from the tenant's book each period and lands in north_snapshots, which
+  // is also what Aletheia ingests. A model naming a metric outside this set is inventing
+  // one.
+  {
+    key: "metric.catalogue.thirty",
+    kind: "metric",
+    statement:
+      "Thirty metrics are computed from the book each period: volume (policies_issued, active_policies, open_claim_count); conversion (quote_to_bind_rate, quote_hit_rate, panel_response_rate); speed (quote_latency_p95); money (gwp_by_market, net_commission, gross_written_premium, net_written_premium, commission_per_policy); underwriting ratios (loss_ratio, expense_ratio, combined_ratio, reserve_adequacy, outstanding_reserve); acquisition (cac_per_policy, cost_per_lead, cost_per_acquisition, campaign_return_on_spend, whitespace_promotion_rate); operations (avg_handling_time_claims, avg_handling_time_cases, sla_breach_rate, ai_cost_per_case); retention (renewal_retention); channel (broker_channel_share); and autonomy (autopilot_uplift_bps).",
+    source: "apps/api/src/engines/north-snapshotter.ts (the compute list); north_snapshots is what ingestAletheia sends to Aletheia",
+    asOf: ASOF,
+    markets: []
+  },
+  {
+    key: "metric.acquisition.chain",
+    kind: "metric",
+    statement:
+      "Acquisition is a chain, not a number: a quote reaches the panel (panel_response_rate), the panel answers (quote_hit_rate), the quote becomes a policy (quote_to_bind_rate), a lead costs what it costs (cost_per_lead), and the customer is bought for cac_per_policy against campaign_return_on_spend. A campaign judged on clicks alone is judged on the one link in this chain that is not in it.",
+    source: "apps/api/src/engines/north-snapshotter.ts; docs/30 SIGNAL",
+    asOf: ASOF,
+    markets: []
+  },
+  {
+    key: "metric.underwriting.ratios",
+    kind: "metric",
+    statement:
+      "The three underwriting ratios are defined, not estimated: loss_ratio is claims over premium, expense_ratio is cost over premium, and combined_ratio is their sum. A combined ratio under 100 means underwriting made a profit before investment income; over 100 means the book paid out more than it took in.",
+    source: "apps/api/src/engines/north-snapshotter.ts (lossRatio, expenseRatio, combinedRatio)",
+    asOf: ASOF,
+    markets: []
+  },
+  {
+    key: "metric.autonomy.uplift",
+    kind: "metric",
+    statement:
+      "Autonomy is measured, not assumed: autopilot_uplift_bps is the basis-point difference an automated decision makes against the human baseline on the same work. Without a holdout there is no baseline, which is why metric.holdout is in this pack at all.",
+    source: "apps/api/src/engines/north-snapshotter.ts autopilotUpliftBps; metric.holdout",
+    asOf: ASOF,
+    markets: []
+  },
+  {
+    key: "product.models.schema_is_authority",
+    kind: "product",
+    statement:
+      "The data model is the database schema, not a diagram: roughly 170 tables under packages/db/src/schema, every one carrying tenant_id, and every query routed through withTenant. A model reasoning about what the platform stores should read the schema rather than recall a table list.",
+    source: "packages/db/src/schema/*.ts; CLAUDE.md rule 1 (tenancy first)",
+    asOf: ASOF,
+    markets: []
+  },
+
+  /* -------------------------------------------------------------- shock */
+  //
+  // The failures, kept. A model that knows an aggregator earns a commission will still
+  // write a licence line that overstates what that licence covers unless it also knows
+  // this has happened here before.
+  {
+    key: "shock.numbers.arabic_indic",
+    kind: "shock",
+    statement:
+      "Two Arabic renewal drafts once carried a premium that did not match their quote: the verification gate compared raw strings, the digits were Arabic-Indic, and it found no numbers to check so it reported clean. Normalisation belongs in the one function every verifier extracts through, never at a call site.",
+    source: "packages/core/src/narrator-verify.ts:50-70; recorded at packages/core/src/seed/compliance.ts:965",
+    asOf: ASOF,
+    markets: []
+  },
+  {
+    key: "shock.verification.silent_pass",
+    kind: "shock",
+    statement:
+      "A gate that answers clean because it could not read the input is worse than no gate, because it reports a verification that never happened.",
+    source: "packages/core/src/narrator-verify.ts:50-53",
+    asOf: ASOF,
+    markets: []
+  },
+  {
+    key: "shock.licence.scope",
+    kind: "shock",
+    statement:
+      "A licence reference is only valid on the product lines its regulator scope covers: a health-intermediary registration shown on a motor product is a regulatory claim the tenant cannot make, and a licence line naming no legal entity reads to a buyer as a truncated placeholder rather than a credential.",
+    source: "packages/core/src/operating-model.ts (PRODUCT_LINES[].requiresRegulatorScope, licenceLine); ADR-0125",
+    asOf: ASOF,
+    markets: []
+  },
+
   /* ------------------------------------------------------------- market */
   {
     key: "market.uae.currency",

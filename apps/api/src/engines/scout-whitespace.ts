@@ -115,13 +115,30 @@ export async function sweepWhitespace(ctx: Ctx, gateway: Gateway): Promise<numbe
       )
     );
 
-  const signals: RawSignal[] = quotes.map((q) => ({
-    id: q.id,
-    category: q.category,
-    sourceRef: q.customerId,
-    weight: 1,
-    observedAt: q.createdAt
-  }));
+  // **One request is one act of demand, not one per insurer who answered it.**
+  //
+  // A quote request fans out to a panel; each insurer's response is a separate row. Counting
+  // rows made demand a function of how many insurers the panel happened to route to: a single
+  // shopper answered by eight carriers read as eight demand observations, and a category with
+  // a broad panel outranked a category with more actual shoppers. The Radar's vertical axis is
+  // this number, so funding followed panel breadth rather than demand.
+  //
+  // The request is the demand event — its responses are the market's answers to it — so the
+  // signal is stamped with the request id and the panel's size drops out of the measure.
+  const seenRequests = new Set<string>();
+  const signals: RawSignal[] = [];
+  for (const q of quotes) {
+    const key = `${q.category}\u001f${q.requestId}`;
+    if (seenRequests.has(key)) continue;
+    seenRequests.add(key);
+    signals.push({
+      id: q.requestId,
+      category: q.category,
+      sourceRef: q.customerId,
+      weight: 1,
+      observedAt: q.createdAt
+    });
+  }
   if (!signals.length) return 0;
 
   // Re-scored every sweep, before any early return: the cluster's momentum is

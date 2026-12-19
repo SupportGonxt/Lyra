@@ -161,6 +161,18 @@ describe("suggestNext", () => {
       expect(find(suggestNext(base({ campaigns: [young] })), "budget:unbounded:cmp_1")).toBeUndefined();
     });
 
+    it("proposes a bound when the start date is unknown, instead of reading that as day zero", () => {
+      // `days(null)` used to return 0, so a campaign whose age nobody recorded cleared no
+      // grace period and never raised the suggestion — the opposite of what a missing bound
+      // should do.
+      const unknown = campaign({ budgetJson: JSON.stringify({}), startAt: null });
+      const found = find(suggestNext(base({ campaigns: [unknown] })), "budget:unbounded:cmp_1");
+      expect(found).toBeDefined();
+      // And it does not claim an age it was never told.
+      expect(found!.why).toContain("start date unknown");
+      expect(found!.why).not.toContain("Live 0 days");
+    });
+
     it("never proposes a bound on a holdout, which the autopilot does not touch", () => {
       const holdout = campaign({ budgetJson: JSON.stringify({}), holdout: true });
       expect(find(suggestNext(base({ campaigns: [holdout] })), "budget:unbounded:cmp_1")).toBeUndefined();

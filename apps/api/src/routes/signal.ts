@@ -5,19 +5,23 @@ import { pullAdSpend, spendPullWindow, SPEND_PULL_MAX_DAYS } from "../engines/si
 import { exportConversions, listConversionExports } from "../engines/signal-conversions.js";
 import { Hono, type Context } from "hono";
 import { and, eq, inArray, isNull } from "drizzle-orm";
-import { require_, audit, badRequest, emit, gate, holdoutReadout, notFound, withIdempotency, LOOKALIKE_MAX_SIZE, type Ctx } from "@lyra/core";
+import { require_, audit, badRequest, emit, gate, holdoutReadout, notFound, withIdempotency, LOOKALIKE_MAX_SIZE, coverageTable, AppError, type Ctx } from "@lyra/core";
 import { schema, DesignJson, PolicyJson, toJson, parseJson } from "@lyra/db";
 import { z } from "zod";
 import { body, csvBody, listParams, parse } from "../http.js";
 import { must } from "../rows.js";
 import { meterEgress } from "../engines/egress.js";
 import { generateCreativeImage, generateCreatives } from "../engines/signal-creative.js";
-import { attributeCounts, suggestTargeting } from "../engines/signal-audience.js";
+import { attributeCounts, audienceOverlapFor, audienceReach, suggestTargeting } from "../engines/signal-audience.js";
 import { expandAudience } from "../engines/signal-lookalike.js";
 import { creativeContextFor, planAudience, planCampaign } from "../engines/signal-campaign-plan.js";
 import { runBudgetAutopilot } from "../engines/signal-autopilot.js";
 import { acquisitionCostRange, funnelByCampaign } from "../engines/signal-attribution.js";
 import { experimentReadout } from "../engines/signal-experiment.js";
+import { forwardDemand } from "../engines/signal-forward-demand.js";
+import { segmentValue } from "../engines/signal-segment-value.js";
+import { latentDemand } from "../engines/signal-latent-demand.js";
+import { incrementalityFor, holdoutBpsConfigured, moduleSettings, segmentIncrementalityFor } from "@lyra/core";
 import { publishCreative } from "../engines/signal-publish.js";
 import { aeoAssistants, aeoWeeks, latestCitations, openerFor as aeoOpener } from "../engines/signal-aeo-monitor.js";
 import { gatherNext, suggestNext } from "../engines/signal-next.js";
@@ -36,9 +40,12 @@ export const signalRoutes = new Hono<App>();
 
 const ctxOf = (c: { get(k: "ctx"): Ctx }): Ctx => c.get("ctx");
 
-const GenerateBody = z.object({
+export const GenerateBody = z.object({
   campaignId: z.string().optional(),
-  kind: z.enum(["ad", "lp", "email", "social", "video_script"]),
+  // `paid_social` was in the engine's kind union with its own guidance — told to read as an
+  // advert, never as a customer's personal recommendation — and the request schema never
+  // accepted it, so the one kind the simulated panel asked for was the one nobody could ask for.
+  kind: z.enum(["ad", "lp", "email", "social", "paid_social", "video_script"]),
   brief: z.string().min(1).max(4_000),
   variantGroup: z.string().optional(),
   /** ADR-0108: the product line whose mandatory disclosure every variant carries. */
@@ -98,6 +105,57 @@ signalRoutes.post("/audiences/suggest", async (c) => {
     signalCount: null
   });
   return c.json(result, 201);
+});
+
+const SelectionBody = z.object({
+  /** A targetable axis from the pack, e.g. `emirate`, `age_band`, `has_vehicle`. */
+  axis: z.string().trim().min(1).max(60),
+  /** The values to match on that axis. An empty list matches nobody and is refused. */
+  values: z.array(z.string().trim().min(1).max(120)).min(1).max(50)
+});
+
+const ReachBody = z.object({
+  selection: z.array(SelectionBody).min(1).max(10),
+  /**
+   * A floor higher than the tenant's, never lower. `audienceReach` applies both and takes the
+   * larger, so this can only make the answer more conservative.
+   */
+  floor: z.number().int().min(1).max(10_000).optional()
+});
+
+// docs/17 SIG-028: **how many people this selection actually reaches**, measured against the
+// book rather than estimated from the marginals.
+//
+// The distinction is the point. `countAttributes` reports each axis on its own, and four
+// attributes that each describe thousands can intersect on eleven people — the combination is
+// what identifies them, and the marginals cannot see it. `exactReach` returns the intersection,
+// suppresses when it is below the floor, names the ceiling when the matching is incomplete, and
+// carries drop-one attribution so an axis that narrows nothing is visible before it is funded.
+//
+// Not consequential (CLAUDE.md rule 4): it reads the book and reports a count.
+signalRoutes.post("/audiences/reach", async (c) => {
+  const ctx = ctxOf(c);
+  require_(ctx.actor, "signal:audiences:estimate", { tenantId: ctx.tenantId, module: "signal" });
+  const input = await body(c, ReachBody);
+  const result = await audienceReach(ctx, input.selection, input.floor === undefined ? {} : { floor: input.floor });
+  return c.json(result, 200);
+});
+
+const OverlapBody = z.object({
+  a: z.array(SelectionBody).min(1).max(10),
+  b: z.array(SelectionBody).min(1).max(10),
+  floor: z.number().int().min(1).max(10_000).optional()
+});
+
+// Two audiences can each be large and largely the same people. Summing their counts overstates
+// reach and only the union is true; `bCoveredByA` is the number a planner plans with — adding B
+// to a plan that already buys A reaches that share of B's people again.
+signalRoutes.post("/audiences/overlap", async (c) => {
+  const ctx = ctxOf(c);
+  require_(ctx.actor, "signal:audiences:estimate", { tenantId: ctx.tenantId, module: "signal" });
+  const input = await body(c, OverlapBody);
+  const result = await audienceOverlapFor(ctx, input.a, input.b, input.floor === undefined ? {} : { floor: input.floor });
+  return c.json(result, 200);
 });
 
 const LookalikeBody = z.object({
@@ -352,10 +410,128 @@ signalRoutes.get("/aeo/trend", async (c) => {
   return c.json({ weeks: await aeoWeeks(ctx, weeks), latest: await latestCitations(ctx, 20) });
 });
 
+const GRAINS = ["day", "week", "month"] as const;
+
+// docs/17 SIG-036. **Demand direction before demand has happened**, from leading metrics —
+// search interest, quote-start rate, page intent — rather than from binds, which only report
+// what has already been sold.
+//
+// The engine returns each signal with its own trend and states a direction, never a number to
+// plan against: a leading indicator moves first and the size of its move is not a forecast. That
+// discipline lives in the engine; the route must not add a projection on top of it.
+signalRoutes.get("/demand/forward", async (c) => {
+  const ctx = ctxOf(c);
+  require_(ctx.actor, "signal:campaigns:read", { tenantId: ctx.tenantId, module: "signal" });
+  const asked = Number(c.req.query("periods") ?? 6);
+  const periods = Number.isInteger(asked) && asked >= 2 && asked <= 36 ? asked : 6;
+  const grain = GRAINS.find((g) => g === c.req.query("grain")) ?? "month";
+  return c.json(await forwardDemand(ctx, { periods, grain }));
+});
+
+// docs/17 SIG-037. **Which segment is worth the next dirham**, ranked by expected value rather
+// than by volume or by conversion rate alone. EV needs a cost per request, which the caller may
+// supply as `cac`; without it the ranking reports `evRanked: false` instead of assuming zero
+// cost, because a free-seeming segment always wins and the answer would be an artefact.
+// docs/17 SIG-061, SIGNAL-MARKETING-INTELLIGENCE-SPEC §2.2 item 2. The engine and its tests
+// existed with no route, so "demand we could not price" was measurable and unaskable.
+signalRoutes.get("/demand/latent", async (c) => {
+  const ctx = ctxOf(c);
+  require_(ctx.actor, "signal:spend:read", { tenantId: ctx.tenantId, module: "signal" });
+  const asked = Number(c.req.query("days") ?? 90);
+  const days = Number.isInteger(asked) && asked >= 1 && asked <= 730 ? asked : 90;
+  const rawFloor = Number(c.req.query("floor"));
+  // The engine raises any floor below the platform floor back to it; passing NaN through would
+  // be a caller typo silently becoming "default", so it is forwarded only when it is a number.
+  const opts = { days, ...(Number.isFinite(rawFloor) ? { floor: rawFloor } : {}) };
+  return c.json(await latentDemand(ctx, opts));
+});
+
+signalRoutes.get("/segments/value", async (c) => {
+  const ctx = ctxOf(c);
+  require_(ctx.actor, "signal:spend:read", { tenantId: ctx.tenantId, module: "signal" });
+  const asked = Number(c.req.query("days") ?? 90);
+  const days = Number.isInteger(asked) && asked >= 1 && asked <= 730 ? asked : 90;
+  return c.json(await segmentValue(ctx, { days }));
+});
+
+signalRoutes.get("/incrementality/readout", async (c) => {
+  const ctx = ctxOf(c);
+  require_(ctx.actor, "signal:spend:read", { tenantId: ctx.tenantId, module: "signal" });
+  const asked = Number(c.req.query("days") ?? 90);
+  const days = Number.isInteger(asked) && asked <= 730 && asked >= 1 ? asked : 90;
+  const until = Date.now();
+  const since = until - days * 86_400_000;
+  // The bps the study is actually running comes from the tenant's config — the same source the
+  // sender reads — so the readout measures the real holdout. The query parameter stays an explicit
+  // override for a one-off "what if" read. Reading it ONLY from the query (as before) meant the UI,
+  // which never sends it, always resolved bps 0 and returned a permanent, misleading `no_holdout`.
+  const raw = c.req.query("holdoutBps");
+  const settings = moduleSettings(ctx.policy, "signal").settings;
+  const configured = typeof settings["holdoutBps"] === "number" ? (settings["holdoutBps"] as number) : undefined;
+  const bps = holdoutBpsConfigured(raw !== undefined ? Number(raw) : configured);
+  // Optional segment cut, served from the durable assignment log (ADR-0131 §3.5). Absent → the
+  // single global readout, byte-for-byte the shape this endpoint has always returned.
+  const segment = c.req.query("segment");
+  if (segment === "reason" || segment === "product_channel" || segment === "global") {
+    const cells = await segmentIncrementalityFor(ctx, since, until, bps, segment);
+    return c.json({ segment, cells: [...cells].map(([key, readout]) => ({ key, ...readout })) });
+  }
+  if (segment !== undefined) {
+    throw badRequest("segment must be one of reason, product_channel, global", { segment: "unknown" });
+  }
+  return c.json(await incrementalityFor(ctx, since, until, bps));
+});
+
 signalRoutes.get("/experiments/:id/readout", async (c) => {
   const ctx = c.get("ctx");
   require_(ctx.actor, "signal:experiments:read", { tenantId: ctx.tenantId, module: "signal" });
   return c.json(await experimentReadout(ctx, c.req.param("id")));
+});
+
+const CoverageBody = z.object({
+  productLine: z.string().min(1).max(64),
+  locale: z.enum(["en", "ar"]).optional(),
+  caption: z.string().max(200).optional(),
+  // `source` deliberately allows "": an unsourced row is a domain refusal that names the row,
+  // not a schema 400 that tells the caller nothing about which claim it sent without evidence.
+  rows: z
+    .array(
+      z.object({
+        label: z.string().min(1).max(80),
+        included: z.boolean(),
+        source: z.string().max(200)
+      })
+    )
+    .min(1)
+    .max(60)
+});
+
+// docs/17 SIG-060, docs/modules/signal.md §4.1 — and the reason it needed a route at all: the
+// renderer existed, was tested for English and Arabic, and no caller could reach it. Refusal is a
+// 422 carrying the unsourced labels, so nothing can store a table whose claim has no clause
+// behind it.
+signalRoutes.post("/creatives/coverage-table", async (c) => {
+  const ctx = ctxOf(c);
+  require_(ctx.actor, "signal:creatives:generate", { tenantId: ctx.tenantId, module: "signal" });
+  const input = await body(c, CoverageBody);
+  const result = coverageTable({
+    productLine: input.productLine,
+    locale: input.locale ?? "en",
+    rows: input.rows,
+    ...(input.caption === undefined ? {} : { caption: input.caption })
+  });
+  if (!result.ok) {
+    throw new AppError(422, "coverage_table_refused", "The coverage table cannot be rendered", undefined, {
+      unsourced: result.unsourced,
+      detail: "every row needs the clause, schedule or publication it was read from"
+    });
+  }
+  await audit(ctx, {
+    action: "signal.coverage_table.render",
+    subjectRef: `product-line:${input.productLine}`,
+    after: { rows: input.rows.length, locale: input.locale ?? "en" }
+  });
+  return c.json(result);
 });
 
 signalRoutes.get("/creatives/:id/image", async (c) => {

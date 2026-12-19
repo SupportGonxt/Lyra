@@ -15,6 +15,7 @@ export const signal: WorkspaceSpec = {
   links: [
     { href: "/signal/cockpit", labelKey: "link.cockpit", permission: "signal:spend:read" },
     { href: "/signal/studio", labelKey: "link.studio", permission: "signal:campaigns:read" },
+    { href: "/signal/demand", labelKey: "link.demand", permission: "signal:spend:read" },
     { href: "/signal/audience-value", labelKey: "link.audience-value", permission: "signal:audiences:read" },
     { href: "/signal/answer-engines", labelKey: "link.answer-engines", permission: "signal:aeo:read" },
     { href: "/signal/experiments", labelKey: "link.experiments", permission: "signal:experiments:read" },
@@ -42,6 +43,7 @@ export const signal: WorkspaceSpec = {
       prospects: "Prospects",
       responses: "Responses",
       score: "Score",
+      estAnnualPremiumMinor: "Est. annual premium",
       evidenceJson: "Why",
       sourceRef: "From",
       outreachId: "Send",
@@ -138,6 +140,7 @@ export const signal: WorkspaceSpec = {
       lp: "Landing page",
       email: "Email",
       social: "Social",
+      paid_social: "Paid social ad",
       video_script: "Video script",
       pending: "Pending",
       passed: "Passed",
@@ -160,6 +163,7 @@ export const signal: WorkspaceSpec = {
       import: "Import",
 
       "link.cockpit": "Growth cockpit",
+      "link.demand": "Demand",
       "link.studio": "Campaign studio",
       "link.audience-value": "Audiences and value",
       "link.answer-engines": "Answer engines",
@@ -187,6 +191,7 @@ export const signal: WorkspaceSpec = {
       prospects: "العملاء المرتقبون",
       responses: "الاستجابات",
       score: "الدرجة",
+      estAnnualPremiumMinor: "القسط السنوي التقديري",
       evidenceJson: "السبب",
       sourceRef: "المصدر",
       outreachId: "الرسالة",
@@ -282,6 +287,7 @@ export const signal: WorkspaceSpec = {
       lp: "صفحة هبوط",
       email: "بريد إلكتروني",
       social: "تواصل اجتماعي",
+      paid_social: "إعلان مدفوع على التواصل",
       video_script: "نص فيديو",
       pending: "قيد الفحص",
       passed: "مطابقة",
@@ -304,6 +310,7 @@ export const signal: WorkspaceSpec = {
       import: "استيراد",
 
       "link.cockpit": "مركز قيادة النمو",
+      "link.demand": "الطلب",
       "link.studio": "استوديو الحملات",
       "link.audience-value": "الجماهير والقيمة",
       "link.answer-engines": "محرّكات الإجابات",
@@ -423,7 +430,7 @@ export const signal: WorkspaceSpec = {
       create: "signal:creatives:generate",
       update: "signal:creatives:approve",
       filters: [
-        { name: "kind", options: ["ad", "lp", "email", "social", "video_script"] },
+        { name: "kind", options: ["ad", "lp", "email", "social", "paid_social", "video_script"] },
         { name: "complianceStatus", options: ["pending", "passed", "flagged", "blocked"] }
       ],
       columns: [
@@ -445,7 +452,7 @@ export const signal: WorkspaceSpec = {
           name: "kind",
           type: "select",
           required: true,
-          options: ["ad", "lp", "email", "social", "video_script"]
+          options: ["ad", "lp", "email", "social", "paid_social", "video_script"]
         },
         { name: "contentRef", type: "text", required: true },
         { name: "campaignId", type: "text" },
@@ -581,6 +588,10 @@ export const signal: WorkspaceSpec = {
         { name: "customerId", type: "text" },
         { name: "reason", type: "text", badge: true },
         { name: "score", type: "number", sortable: true },
+        // No currencyFrom: a prospect carries no currency column of its own, so
+        // the money cell reads in the tenant's functional currency (ADR-0130).
+        // Null is an unsized need — the cell renders its own em dash.
+        { name: "estAnnualPremiumMinor", type: "money" },
         { name: "state", type: "text", badge: true },
         { name: "evidenceJson", type: "json" },
         { name: "updatedAt", type: "datetime", sortable: true }

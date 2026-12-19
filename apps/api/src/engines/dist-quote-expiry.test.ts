@@ -35,7 +35,13 @@ beforeEach(async () => {
   };
 });
 
-async function request(id: string, state: string, expiresAt: number | null, customerId: string | null = "cus_1") {
+async function request(
+  id: string,
+  state: string,
+  expiresAt: number | null,
+  customerId: string | null = "cus_1",
+  bestPremiumMinor: number | null = null
+) {
   await ctx.db.insert(schema.distQuoteRequests).values({
     id,
     tenantId: "t_1",
@@ -45,6 +51,7 @@ async function request(id: string, state: string, expiresAt: number | null, cust
     inputsJson: "{}",
     currency: "AED",
     state,
+    bestPremiumMinor,
     expiresAt,
     createdAt: NOW - 10 * 86_400_000,
     updatedAt: NOW - 10 * 86_400_000
@@ -66,8 +73,17 @@ describe("expireQuoteRequests", () => {
     expect(states).toEqual({ qr_open: "expired", qr_done: "expired", qr_future: "complete", qr_bought: "converted", qr_never: "complete" });
     const events = (await ctx.db.select().from(schema.eventOutbox)).map((e) => JSON.parse(e.envelopeJson));
     expect(events.map((e) => [e.type, e.data]).sort((a, b) => a[1].quoteRequestId.localeCompare(b[1].quoteRequestId))).toEqual([
-      ["dist.quote.expired", { quoteRequestId: "qr_done", customerId: null, productId: "prd_motor" }],
-      ["dist.quote.expired", { quoteRequestId: "qr_open", customerId: "cus_1", productId: "prd_motor" }]
+      ["dist.quote.expired", { quoteRequestId: "qr_done", customerId: null, productId: "prd_motor", bestPremiumMinor: null }],
+      ["dist.quote.expired", { quoteRequestId: "qr_open", customerId: "cus_1", productId: "prd_motor", bestPremiumMinor: null }]
     ]);
+  });
+
+  // ADR-0130: the best premium rides the event, so SIGNAL can size what the
+  // lapsed need was worth without reading DIST's tables (CLAUDE.md rule 6).
+  it("carries the best premium the panel gave the lapsed shop", async () => {
+    await request("qr_priced", "complete", NOW - 1, "cus_2", 487_000);
+    await expireQuoteRequests(ctx);
+    const [e] = (await ctx.db.select().from(schema.eventOutbox)).map((r) => JSON.parse(r.envelopeJson));
+    expect(e.data).toMatchObject({ quoteRequestId: "qr_priced", bestPremiumMinor: 487_000 });
   });
 });

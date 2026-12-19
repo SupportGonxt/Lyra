@@ -659,6 +659,7 @@ export const axis: WorkspaceSpec = {
     {
       key: "cases",
       api: "/v1/axis/cases",
+      softDelete: true,
       read: "axis:cases:read",
       create: "axis:cases:create",
       update: "axis:cases:update",
@@ -982,7 +983,7 @@ export const axis: WorkspaceSpec = {
       key: "claims",
       api: "/v1/axis/claims",
       read: "axis:claims:read",
-      create: "axis:claims:create",
+      create: "axis:claims:register",
       update: "axis:claims:update",
       filters: [
         {

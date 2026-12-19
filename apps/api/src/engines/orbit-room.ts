@@ -38,6 +38,15 @@ export interface RoomState {
   turnCount: number;
 }
 
+/**
+ * The AgentRoom instance name for one conversation. A JSON array, not `tenant + ":" + conversation`:
+ * a joined name is only an identity if the separator cannot occur inside the parts, and both parts
+ * are opaque strings — `a:b` with `c` and `a` with `b:c` would be one room.
+ */
+export function roomName(tenantId: string, conversationId: string): string {
+  return JSON.stringify([tenantId, conversationId]);
+}
+
 export function openRoom(tenantId: string, conversationId: string): RoomState {
   return { tenantId, conversationId, pending: [], turnCount: 0 };
 }

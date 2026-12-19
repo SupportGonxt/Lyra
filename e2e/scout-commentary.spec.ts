@@ -20,6 +20,14 @@ import { content, goto, loginAsScoutLead, loginAsSignalLead } from "./fixtures.j
 test("J-P1 whitespace commentary reads on hover and on focus, then converts into a campaign @journey:J-P1 @accept:M5", async ({
   page
 }) => {
+  // The journey cold-compiles five route graphs (radar, dossier, approvals
+  // queue, radar again, studio) in one 120s budget. On the loaded local
+  // runner of 2026-12-18 the trace showed every state gate passing — the
+  // promotion queued at 82.6s, the approval decided at 95s, the validated
+  // second hop clicked at 111s — and the budget expired at 120.4s with the
+  // studio's "Background drafts" status still in its first wait. Triple the
+  // budget for this journey, the J-O1 precedent (ops.spec.ts:17).
+  test.slow();
   await loginAsScoutLead(page);
   await goto(page, "/scout/radar");
 

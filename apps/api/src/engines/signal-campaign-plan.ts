@@ -17,7 +17,8 @@ import {
   type Gateway
 } from "@lyra/model-gateway";
 import { schema } from "@lyra/db";
-import { taxMarketOf, type Ctx } from "@lyra/core";
+import { taxMarketOf, verifyGroundedness, type Ctx } from "@lyra/core";
+import { clampToDerived, deriveBaseProbability } from "@lyra/model-gateway";
 
 // The three-option campaign plan a promotion argues before a line of copy is
 // written: the planner's notes, three ranked approaches each with a
@@ -68,9 +69,45 @@ export async function planCampaign(
       messages: campaignPlanMessages(ev, nouns, knowledge)
     });
     const plan = parseCampaignPlan(res.text, ev, nouns);
-    return plan
-      ? { plan, source: "ai", auditId: res.auditId }
-      : { plan: fallbackCampaignPlan(ev, nouns), source: "fallback", auditId: res.auditId };
+    if (!plan) return { plan: fallbackCampaignPlan(ev, nouns), source: "fallback", auditId: res.auditId };
+
+    // **The probability is derived, not estimated.**
+    //
+    // `CampaignOption.probability` was documented as "the model's own 0-100 estimate"
+    // and nothing checked it. The acquisition simulation measured the consequence: the
+    // planner reported 38/26/24, the panel scored 18/13/12 — the RANKING was right and
+    // the absolute numbers were roughly 2x optimistic, and a marketer was being asked to
+    // fund a number nobody derived.
+    //
+    // So the base comes from the evidence and an option may only move within
+    // PROBABILITY_BAND of it. The ranking survives; the invention does not.
+    const derived = deriveBaseProbability(ev);
+    const clamped: CampaignPlan = {
+      ...plan,
+      options: plan.options.map((o) => ({
+        ...o,
+        probability: clampToDerived(o.probability, derived.probability, { anchored: derived.anchored })
+      })),
+      // Carried so a reader of the plan can tell a derived estimate from an unaided one.
+      probabilityAnchored: derived.anchored
+    };
+
+    // **And the "why" is checked, which is what this file's docstring always promised.**
+    // It says an unparseable, ungrounded or wholly-rejected reply degrades to the
+    // deterministic plan; only unparseable and rejected were implemented. The why lines
+    // are documented as "grounded in the evidence. Never empty" and nothing verified it.
+    //
+    // Grounded here means: every number in the reasons appears in the evidence or in the
+    // derivation's own basis. Anything else is a figure the model brought with it.
+    const evidenceLines = [...derived.basis, `subject: ${ev.subject}`, `objective: ${ev.objective}`, ev.proposition ?? ""];
+    const ungrounded = clamped.options.filter((o) => !verifyGroundedness(o.why.join(" "), evidenceLines).ok);
+    if (ungrounded.length > 0) {
+      // Fall back rather than show a plan whose reasons cite numbers the tenant never
+      // gave it. Recorded as a fallback so the audit shows a degraded plan, not a good one.
+      return { plan: fallbackCampaignPlan(ev, nouns), source: "fallback", auditId: res.auditId };
+    }
+
+    return { plan: clamped, source: "ai", auditId: res.auditId };
   } catch {
     return { plan: fallbackCampaignPlan(ev, nouns), source: "fallback", auditId: null };
   }

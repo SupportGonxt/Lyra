@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { PolicyJson, EntitlementsJson, schema } from "@lyra/db";
 import { permissionsForRole, type Ctx, type Envelope } from "@lyra/core";
-import { CHURN_PROSPECT_FLOOR, onProspectSignal, prospectCounts } from "./signal-prospects.js";
+import { CHURN_PROSPECT_FLOOR, decayProspectScores, medianMinor, onProspectSignal, priorScoreAt, prospectCounts } from "./signal-prospects.js";
 import { onResponseSignal, responseRollup } from "./signal-responses.js";
 import { Hono } from "hono";
 import { onError } from "../mw.js";
@@ -96,6 +96,51 @@ describe("onProspectSignal", () => {
     expect(rows[0]).toMatchObject({ sourceRef: "qr_2", state: "open" });
   });
 
+  // ADR-0130: what the identified need is worth, sized from the fact that
+  // raised it — the event carries the money (CLAUDE.md rule 6: prospects are
+  // filled from events, never by reading the other module's tables), and a
+  // fact that carried no money leaves the prospect honestly unsized.
+  it("sizes an expired quote from the best premium the panel gave it", async () => {
+    await onProspectSignal(
+      ctx,
+      event("dist.quote.expired", { quoteRequestId: "qr_1", customerId: "cus_1", productId: "prd_motor", bestPremiumMinor: 487_000 })
+    );
+    const [p] = await prospects();
+    expect(p).toMatchObject({ estAnnualPremiumMinor: 487_000 });
+    expect(JSON.parse(p!.evidenceJson)).toMatchObject({ valueBasis: "fact" });
+  });
+
+  it("sizes a churn risk from the churning policy's premium", async () => {
+    await onProspectSignal(ctx, event("orbit.renewal.due", { customerId: "cus_high", policyRef: "pol_2", churnScore: 82, premiumMinor: 310_000 }));
+    const [p] = await prospects();
+    expect(p).toMatchObject({ estAnnualPremiumMinor: 310_000 });
+    expect(JSON.parse(p!.evidenceJson)).toMatchObject({ valueBasis: "fact" });
+  });
+
+  it("leaves a fact that carried no money unsized rather than guessing", async () => {
+    await onProspectSignal(ctx, event("dist.quote.expired", { quoteRequestId: "qr_1", customerId: "cus_1", productId: "p" }));
+    await onProspectSignal(ctx, event("core.customers.created", { id: "cus_2" }));
+    const rows = await prospects();
+    expect(rows.map((r) => r.estAnnualPremiumMinor)).toEqual([null, null]);
+    expect(rows.map((r) => (JSON.parse(r.evidenceJson) as { valueBasis: string }).valueBasis)).toEqual(["unsized", "unsized"]);
+  });
+
+  it("re-sizes on a fresh fact, and a fresh fact with no money returns it to unsized", async () => {
+    await onProspectSignal(ctx, event("dist.quote.expired", { quoteRequestId: "qr_1", customerId: "cus_1", productId: "p", bestPremiumMinor: 487_000 }));
+    await onProspectSignal(ctx, event("dist.quote.expired", { quoteRequestId: "qr_2", customerId: "cus_1", productId: "p", bestPremiumMinor: 512_000 }));
+    expect((await prospects())[0]).toMatchObject({ estAnnualPremiumMinor: 512_000 });
+    await onProspectSignal(ctx, event("dist.quote.expired", { quoteRequestId: "qr_3", customerId: "cus_1", productId: "p" }));
+    const [p] = await prospects();
+    expect(p!.estAnnualPremiumMinor).toBeNull();
+    expect(JSON.parse(p!.evidenceJson)).toMatchObject({ valueBasis: "unsized" });
+  });
+
+  it("takes the median of the sized values, and null when nothing is sized", () => {
+    expect(medianMinor([300, 100, 200])).toBe(200);
+    expect(medianMinor([100, 200, 300, 400])).toBe(250);
+    expect(medianMinor([])).toBeNull();
+  });
+
   it("suppresses on withdrawn marketing consent, and a later signal does not reopen it", async () => {
     await onProspectSignal(ctx, event("dist.quote.expired", { quoteRequestId: "qr_1", customerId: "cus_1", productId: "p" }));
     await onProspectSignal(ctx, event("core.consent.updated", { customerId: "cus_1", purposes: { marketing: false } }));
@@ -107,6 +152,98 @@ describe("onProspectSignal", () => {
     for (const c of ["a", "b", "c"]) await onProspectSignal(ctx, event("dist.quote.expired", { quoteRequestId: `q${c}`, customerId: c, productId: "p" }));
     await onProspectSignal(ctx, event("core.customers.created", { id: "d" }));
     expect(await prospectCounts(ctx)).toEqual({ quote_expired: 3, no_policy: 1 });
+  });
+
+  // E4a (ADR-0131 §3.2): a policy issue records the holding it represents — the
+  // wallet ledger built forward from facts on the wire (never by reading AXIS,
+  // never backfilled). A re-issue upserts; an issue with no product is not a line.
+  it("records the holding a policy issue carries, upserts a re-issue, ignores one with no product", async () => {
+    await ctx.db.insert(schema.products).values({
+      id: "prd_motor",
+      tenantId: "t_1",
+      line: "motor",
+      nameJson: "{}",
+      createdAt: NOW,
+      updatedAt: NOW
+    });
+    await onProspectSignal(
+      ctx,
+      event("axis.policy.issued", { customerId: "cus_1", productId: "prd_motor", premiumMinor: 487_000, currency: "AED", policyId: "pol_1" })
+    );
+    const rows = await ctx.db.select().from(schema.signalCustomerHoldings);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ customerId: "cus_1", productId: "prd_motor", line: "motor", premiumMinor: 487_000, currency: "AED", policyRef: "pol_1" });
+
+    // A second issue for the same product upserts: one row, fresh fact wins.
+    await onProspectSignal(
+      ctx,
+      event("axis.policy.issued", { customerId: "cus_1", productId: "prd_motor", premiumMinor: 512_000, currency: "AED", policyId: "pol_2" })
+    );
+    const after = await ctx.db.select().from(schema.signalCustomerHoldings);
+    expect(after).toHaveLength(1);
+    expect(after[0]).toMatchObject({ premiumMinor: 512_000, policyRef: "pol_2" });
+
+    // An issue with no product records no holding (a holding with no product is not a line).
+    await onProspectSignal(ctx, event("axis.policy.issued", { customerId: "cus_3", premiumMinor: 100, currency: "AED", policyId: "pol_3" }));
+    const cus3 = await ctx.db
+      .select()
+      .from(schema.signalCustomerHoldings)
+      .where(eq(schema.signalCustomerHoldings.customerId, "cus_3"));
+    expect(cus3).toEqual([]);
+  });
+
+  it("still converts a live prospect on a policy issue that carries no product", async () => {
+    await onProspectSignal(ctx, event("dist.quote.expired", { quoteRequestId: "qr", customerId: "cus_2", productId: "prd_motor" }));
+    await onProspectSignal(ctx, event("axis.policy.issued", { customerId: "cus_2", premiumMinor: 100, currency: "AED", policyId: "pol_3" }));
+    const [p] = (await prospects()).filter((r) => r.customerId === "cus_2");
+    expect(p!.state).toBe("converted");
+    expect(
+      await ctx.db.select().from(schema.signalCustomerHoldings).where(eq(schema.signalCustomerHoldings.customerId, "cus_2"))
+    ).toEqual([]);
+  });
+
+  // E4c (ADR-0131 §3.4): a revealed-wanted line the customer ALREADY holds is
+  // served, not whitespace, so it must not raise an acquisition prospect's value.
+  it("sizes a quote on an unheld line as whitespace, and an already-held line as not", async () => {
+    await ctx.db.insert(schema.products).values({
+      id: "prd_motor",
+      tenantId: "t_1",
+      line: "motor",
+      nameJson: "{}",
+      createdAt: NOW,
+      updatedAt: NOW
+    });
+
+    // (a) Not held → whitespace → sized from the fact the quote carried.
+    await onProspectSignal(
+      ctx,
+      event("dist.quote.expired", { quoteRequestId: "qr_a", customerId: "cus_a", productId: "prd_motor", bestPremiumMinor: 487_000 })
+    );
+    const [a] = (await prospects()).filter((r) => r.customerId === "cus_a");
+    expect(a!.estAnnualPremiumMinor).toBe(487_000);
+    expect(JSON.parse(a!.evidenceJson).valueBasis).toBe("fact");
+
+    // (b) Already held on that line → served, not whitespace → unsized, evidence notes it.
+    await ctx.db.insert(schema.signalCustomerHoldings).values({
+      id: "hold_1",
+      tenantId: "t_1",
+      customerId: "cus_b",
+      productId: "prd_motor",
+      line: "motor",
+      premiumMinor: 487_000,
+      currency: "AED",
+      policyRef: "pol_1",
+      updatedAt: NOW
+    });
+    await onProspectSignal(
+      ctx,
+      event("dist.quote.expired", { quoteRequestId: "qr_b", customerId: "cus_b", productId: "prd_motor", bestPremiumMinor: 487_000 })
+    );
+    const [b] = (await prospects()).filter((r) => r.customerId === "cus_b");
+    expect(b!.estAnnualPremiumMinor).toBeNull();
+    const ev = JSON.parse(b!.evidenceJson);
+    expect(ev.valueBasis).toBe("unsized");
+    expect(ev.heldLine).toBe(true);
   });
 });
 
@@ -210,5 +347,62 @@ describe("GET /responses/rollup", () => {
     expect((await call(["signal:campaigns:read"], "?level=customer")).body.data).toEqual([{ key: "cus_1", counts: { lead: 1 } }]);
     expect((await call([], "?level=campaign")).status).toBe(403);
     expect((await call(["signal:campaigns:read"], "?level=planet")).status).toBe(400);
+  });
+});
+
+// ADR-0091, the decay. The prior is a judgement, and a judgement about present intent that
+// never ages is a claim the evidence cannot carry: with a constant, a quote that lapsed two
+// years ago scored 70 and outranked every fresh lead, and the outreach floor read that as
+// intent today.
+describe("a prior decays", () => {
+  const DAY = 86_400_000;
+
+  it("halves every 90 days and clamps at full weight for a fact dated in the future", () => {
+    expect(priorScoreAt("quote_expired", 0)).toBe(70);
+    expect(priorScoreAt("quote_expired", 90)).toBe(35);
+    expect(priorScoreAt("quote_expired", 180)).toBe(18); // 17.5, rounded
+    expect(priorScoreAt("no_policy", 90)).toBe(15);
+    // A clock problem, not extra intent.
+    expect(priorScoreAt("quote_expired", -30)).toBe(70);
+  });
+
+  it("never returns a prior for churn risk, whose score is orbit's model", () => {
+    expect(priorScoreAt("churn_risk", 0)).toBe(0);
+  });
+
+  it("ages an open quote_expired prospect to its decayed score on the sweep", async () => {
+    await onProspectSignal(ctx, event("dist.quote.expired", { quoteRequestId: "qr_old", customerId: "cus_1", productId: "p" }));
+    // Rewrite the row as if the quote had lapsed 180 days ago and nothing had touched it since.
+    const expiredAt = NOW - 180 * DAY;
+    await ctx.db
+      .update(schema.signalProspects)
+      .set({ evidenceJson: JSON.stringify({ productId: "p", expiredAt, scoreBasis: "prior", scorePrior: 70 }), updatedAt: NOW - 181 * DAY })
+      .where(eq(schema.signalProspects.customerId, "cus_1"));
+
+    expect(await decayProspectScores(ctx)).toBe(1);
+
+    const [p] = await prospects();
+    expect(p!.score).toBe(18);
+    expect(JSON.parse(p!.evidenceJson)).toMatchObject({ scoreAgeDays: 180 });
+  });
+
+  it("leaves a model score alone: decaying orbit's churn model would be inventing one", async () => {
+    await onProspectSignal(ctx, event("orbit.renewal.due", { customerId: "cus_2", policyRef: "pol_1", churnScore: 80 }));
+    await ctx.db
+      .update(schema.signalProspects)
+      .set({ updatedAt: NOW - 181 * DAY })
+      .where(eq(schema.signalProspects.customerId, "cus_2"));
+
+    expect(await decayProspectScores(ctx)).toBe(0);
+    const [p] = await prospects();
+    expect(p!.score).toBe(80);
+  });
+
+  it("does not revisit a row it touched today", async () => {
+    await onProspectSignal(ctx, event("dist.quote.expired", { quoteRequestId: "qr_1", customerId: "cus_3", productId: "p" }));
+    // Fresh: `updatedAt` is NOW, well inside the one-day gate, so the sweep takes nothing.
+    expect(await decayProspectScores(ctx)).toBe(0);
+    const [p] = await prospects();
+    expect(p!.score).toBe(70);
   });
 });

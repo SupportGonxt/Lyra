@@ -1,0 +1,1 @@
+ALTER TABLE `signal_prospects` ADD `est_annual_premium_minor` integer;

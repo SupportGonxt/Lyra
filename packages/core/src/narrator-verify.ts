@@ -141,6 +141,54 @@ export function verifyGroundedness(text: string, contextLines: string[]): Ground
 }
 
 /**
+ * `verifyGroundedness` with the one failure it cannot see, made explicit.
+ *
+ * **An empty evidence list is not a pass.** `verifyGroundedness(text, [])` extracts numbers
+ * from the text, finds nothing to compare them against, and returns `ok: true` for any text
+ * that happens to contain no digits — and `ok: false` for any that does. So a call site that
+ * forgets its evidence gets a gate that:
+ *
+ *   - passes prose outright, and
+ *   - fails every figure,
+ *
+ * which reads as "verified" on exactly the outputs most likely to be fabricated. That is
+ * the failure `narrator-verify.ts:50-53` was written about, one layer up: *a gate that
+ * answers clean because it could not read the sentence reports a verification that never
+ * happened.*
+ *
+ * Aletheia integration is 15 engines, and each one needs its own evidence. This wrapper
+ * exists so that wiring one without evidence **fails loudly** instead of quietly passing,
+ * which is the only reason it is safe to add them one at a time.
+ *
+ * `policy` is the caller's answer to "what happens when this cannot be verified":
+ *   "refuse" — the output is withheld (orbit drafts, reserves, fraud scores)
+ *   "flag"   — the output stands and a human is told (advisory surfaces)
+ */
+export type GroundednessPolicy = "refuse" | "flag";
+
+export interface GroundednessVerdict extends GroundednessResult {
+  /** Why a verdict could not be reached, or null when it was. */
+  reason: "no_evidence" | "ungrounded" | null;
+  /** What the caller should do. "refuse" and "flag" both mean the output is not clean. */
+  action: "accept" | GroundednessPolicy;
+}
+
+export function requireGrounded(
+  text: string,
+  contextLines: readonly string[],
+  policy: GroundednessPolicy
+): GroundednessVerdict {
+  if (contextLines.length === 0 || contextLines.every((l) => l.trim() === "")) {
+    // Not a pass. A verifier with nothing to verify against has not verified anything.
+    return { ok: false, mismatches: [], reason: "no_evidence", action: policy };
+  }
+  const result = verifyGroundedness(text, [...contextLines]);
+  return result.ok
+    ? { ...result, reason: null, action: "accept" }
+    : { ...result, reason: "ungrounded", action: policy };
+}
+
+/**
  * ADR-0118. The grounded counterpart to `verifyNumericClaims`: when a
  * deterministic provider (Aletheia) assembles an answer from provenanced facts
  * instead of sampling prose, the verification moves from "every number matches
@@ -178,5 +226,66 @@ export function verifyGroundedClaims(text: string, grounding: GroundingClaims): 
     if (Number.isFinite(v)) pool.push(v, Math.round(v), Math.round(v * 10) / 10);
   }
   const mismatches = extractNumbers(text).filter((n) => !nearAny(n, pool));
+  return { ok: mismatches.length === 0, mismatches };
+}
+
+/**
+ * The figures in a piece of published copy that a regulator would call a claim.
+ *
+ * `verifyGroundedness` compares *every* number, which is right for a narrative assembled from a
+ * snapshot and wrong for an advertisement. "3 easy steps" and a list index are not claims, and a
+ * gate that blocks them is a gate the copywriter learns to route around. What is regulated is a
+ * **price**, a **percentage** and an **amount**: "save 40%", "AED 1,200", "0% interest".
+ *
+ * So this extracts only those — a percentage, a currency-prefixed amount, or a thousands-scale
+ * figure — normalised to digits so `1,200` and `1200` compare equal. Everything else is prose.
+ */
+export function materialFigures(text: string): string[] {
+  // One linear pass: after the first digit everything is optional, so no branch can fail late
+  // inside a long digit run. The previous alternation required '%' (or a separate
+  // thousands-scale branch) deep in the pattern, which made the percent branch give back
+  // character-by-character at every start position of a run — a polynomial-backtracking path
+  // on uncontrolled copy (CodeQL js/polynomial-redos, high). The claim decision that branch
+  // used to make inside the regex — "carries %, is currency-prefixed, or is thousands-scale" —
+  // is made in the filter below; the accepted language is unchanged for every real figure
+  // shape, pinned by the equivalence corpus in narrator-verify.test.ts. NUMBER_RE above has
+  // always used this linear shape.
+  const pattern =
+    /(?:(?:AED|SAR|EGP|USD|GBP|EUR|QAR|KWD|BHD|OMR|JOD)\s*\d[\d,]*(?:\.\d+)?|[$£€]\s*\d[\d,]*(?:\.\d+)?|\d[\d,]*(?:\.\d+)?(?:\s*%)?)/gi;
+  // The `%` is kept: 40 and 40% are different claims, and folding them together would let a
+  // discount borrow a count's figure.
+  return (text.match(pattern) ?? [])
+    .filter((raw) => {
+      if (raw.endsWith("%")) return true; // a percentage is always a claim
+      if (!/^\d/.test(raw)) return true; // currency- or symbol-prefixed amount
+      return (raw.split(".", 1)[0] ?? "").length >= 4; // thousands-scale: \d + {3,} of [\d,]
+    })
+    .map((raw) =>
+      raw
+        .replace(/[^\d.,%]/g, "")
+        .replace(/,/g, "")
+        .replace(/\.$/, "")
+    );
+}
+
+/**
+ * `verifyMaterialClaims` — every percentage or amount in published copy has to be one the
+ * evidence supplied.
+ *
+ * Distinct from `requireGrounded` on purpose, and used where copy is *authored* rather than
+ * assembled: an ad's numbers are the regulated part, and checking them against the brief is the
+ * difference between "the model wrote a promotion" and "the model invented one".
+ *
+ * An empty evidence list fails — same rule as `requireGrounded`, for the same reason: a checker
+ * with nothing to check against has not checked anything.
+ */
+export function verifyMaterialClaims(
+  text: string,
+  contextLines: readonly string[]
+): { ok: boolean; mismatches: string[] } {
+  const evidence = contextLines.length === 0 || contextLines.every((l) => l.trim() === "") ? null : contextLines;
+  if (evidence === null) return { ok: false, mismatches: materialFigures(text) };
+  const known = new Set(materialFigures(evidence.join("\n")));
+  const mismatches = materialFigures(text).filter((n) => !known.has(n));
   return { ok: mismatches.length === 0, mismatches };
 }

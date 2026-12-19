@@ -21,7 +21,10 @@ interface Op {
 }
 
 /** Endpoints that are not generated CRUD. Kept beside the routers they describe. */
-const HAND_WRITTEN: Op[] = [
+// Exported for registry-contract.test.ts: a registry verb under one of these
+// paths is dead twice over (the custom router mounts first, the doc entry is
+// overwritten last), so the guard needs the list to prove none exists.
+export const HAND_WRITTEN: Op[] = [
   { method: "post", path: "/v1/auth/login", summary: "Password login, returns a session cookie", tag: "auth", requestBody: true, public: true },
   { method: "post", path: "/v1/auth/logout", summary: "End the current session", tag: "auth", public: true },
   // Marked public because they run against a session that has deliberately not
@@ -191,6 +194,10 @@ const HAND_WRITTEN: Op[] = [
 
   // docs/27 F23. Claim money in both directions: paying out of the insurer's
   // float, and what a third party gives back afterwards.
+  // The FNOL write. Registered before the generic CRUD mount because a claim is not a row
+  // someone types: it snapshots the cover in force, numbers itself and emits into ORBIT. It was
+  // absent here, so the SDK could read claims and never register one.
+  { method: "post", path: "/v1/axis/claims", summary: "Register a claim notification (FNOL): snapshots the cover in force, numbers itself and emits into ORBIT. It never refuses on failed cover — refusing to record a notification is a conduct failure", permission: "axis:claims:register", tag: "axis", requestBody: true },
   { method: "post", path: "/v1/axis/claims/coverage-check", summary: "Cover in force on the incident date, without writing anything", permission: "axis:claims:register", tag: "axis", requestBody: true },
   { method: "post", path: "/v1/axis/claims/{id}/transition", summary: "Move a claim through its state machine", permission: "axis:claims:update", tag: "axis", requestBody: true },
   { method: "post", path: "/v1/axis/claims/{id}/reserves", summary: "Append a reserve movement on one head", permission: "axis:claims:reserve", tag: "axis", requestBody: true },
@@ -226,7 +233,7 @@ const HAND_WRITTEN: Op[] = [
   // ADR-0124. The only unauthenticated write in the platform: the consumer door.
   { method: "post", path: "/v1/dist/public/quote-start", summary: "Start a consumer quote: captures the visitor's own consent basis and fans out to the panel, returning ranked offers with no margin", public: true, tag: "dist", requestBody: true },
   { method: "get", path: "/v1/dist/quote-requests/{id}/comparison", summary: "Ranked comparison across the responses received", permission: "dist:quote_requests:read", tag: "dist" },
-  { method: "post", path: "/v1/dist/quote-requests/{id}/share", summary: "Share the comparison with the customer over their consented channel", permission: "dist:quote_requests:share", tag: "dist", requestBody: true },
+  { method: "post", path: "/v1/dist/quote-requests/{id}/share", summary: "Share the comparison with the customer over their consented channel", permission: "dist:quote_requests:share", tag: "dist" },
   { method: "post", path: "/v1/dist/quote-requests/{id}/select", summary: "Record the quote the customer chose", permission: "dist:quote_requests:select", tag: "dist", requestBody: true },
   { method: "post", path: "/v1/dist/commission-entries/accrue", summary: "Accrue the commission split between the provider, us and the channel", permission: "dist:commissions:adjust", tag: "dist", requestBody: true },
   { method: "post", path: "/v1/dist/quote-responses/{id}/sale", summary: "Confirm the chosen quote as a sale and accrue its channel commission (ADR-0094, tenants without AXIS)", permission: "dist:commissions:adjust", tag: "dist", requestBody: true },
@@ -234,7 +241,7 @@ const HAND_WRITTEN: Op[] = [
   { method: "get", path: "/v1/dist/commission-entries/statement", summary: "Commission statement for a channel over a period", permission: "dist:commissions:read", tag: "dist" },
   { method: "get", path: "/v1/dist/channels/{id}/portal-link", summary: "The channel's own portal link — the tokened, branded page showing its book and its commission; minting it is reading the row (PORTALS-DESIGN-AND-AUDIT.md §2)", permission: "dist:channels:read", tag: "dist" },
   { method: "post", path: "/v1/dist/next-best-offers/propose", summary: "Rank cross-sell and upsell offers for a customer", permission: "dist:offers:read", tag: "dist", requestBody: true },
-  { method: "post", path: "/v1/dist/next-best-offers/{id}/surface", summary: "Record that an offer was shown, and where", permission: "dist:offers:surface", tag: "dist", requestBody: true },
+  { method: "post", path: "/v1/dist/next-best-offers/{id}/surface", summary: "Record that an offer was shown, and where", permission: "dist:offers:surface", tag: "dist" },
   { method: "post", path: "/v1/dist/next-best-offers/{id}/decide", summary: "Record the customer's decision on a surfaced offer", permission: "dist:offers:override", tag: "dist", requestBody: true },
 
   // docs/18 C5. Banking product referrals: cost-per-lead qualifies (REFERRAL-QUAL),
@@ -254,7 +261,7 @@ const HAND_WRITTEN: Op[] = [
   // documented the wrong handler.
   { method: "get", path: "/v1/ledger/period/{code}", summary: "One accounting period and its close checklist", permission: "ledger:periods:read", tag: "ledger" },
   { method: "post", path: "/v1/ledger/periods/{code}/close", summary: "Soft or hard close a period (dual control)", permission: "ledger:periods:close", tag: "ledger", requestBody: true },
-  { method: "post", path: "/v1/ledger/periods/{code}/reopen", summary: "Reopen a soft-closed period", permission: "ledger:periods:close", tag: "ledger" },
+  { method: "post", path: "/v1/ledger/periods/{code}/reopen", summary: "Reopen a closed period; its own capability, always under dual control and never auto-approved", permission: "ledger:periods:reopen", tag: "ledger", requestBody: true },
   { method: "get", path: "/v1/ledger/year-end/{year}", summary: "The entry that would zero income and expense into retained earnings", permission: "ledger:journals:read", tag: "ledger" },
   { method: "post", path: "/v1/ledger/year-end/{year}", summary: "Post the year-end close (dual control)", permission: "ledger:periods:year_end", tag: "ledger" },
   { method: "get", path: "/v1/ledger/reports/trial-balance", summary: "Trial balance as at a moment", permission: "ledger:journals:read", tag: "ledger" },
@@ -264,7 +271,7 @@ const HAND_WRITTEN: Op[] = [
   // ADR-0104. Also needs `ledger:journals:read`: the plan is its own grant, the
   // actuals are the journal's. One row per account and currency, never summed
   // across currencies; a null budget means none was set, not zero.
-  { method: "get", path: "/v1/ledger/reports/budget-vs-actual", summary: "Budget against posted actuals for one month, per account and currency", permission: "ledger:budgets:read", tag: "ledger" },
+  { method: "get", path: "/v1/ledger/reports/budget-vs-actual", summary: "Budget against posted actuals for one month, per account and currency (requires both ledger:budgets:read and ledger:journals:read)", permission: "ledger:budgets:read", tag: "ledger" },
   { method: "get", path: "/v1/ledger/reports/aged", summary: "Aged receivables or payables by counterparty", permission: "ledger:journals:read", tag: "ledger" },
   { method: "get", path: "/v1/ledger/reports/commission", summary: "Commission earned, clawed back and payable by channel", permission: "ledger:journals:read", tag: "ledger" },
   { method: "get", path: "/v1/ledger/reports/client-money", summary: "Client money sufficiency: what is held against what is owed", permission: "ledger:client_money:read", tag: "ledger" },
@@ -280,7 +287,7 @@ const HAND_WRITTEN: Op[] = [
   { method: "get", path: "/v1/ledger/reports/{report}/export", summary: "Render any ledger report to xlsx, pdf, csv or json", permission: "ledger:journals:read", tag: "ledger" },
   { method: "get", path: "/v1/ledger/accounts/{code}/statement", summary: "Every line that hit one account, in order", permission: "ledger:journals:read", tag: "ledger" },
   { method: "get", path: "/v1/ledger/accounts/{code}/balance", summary: "One account's balance as at a moment", permission: "ledger:journals:read", tag: "ledger" },
-  { method: "post", path: "/v1/ledger/balances/rebuild", summary: "Rebuild cached balances from the journal lines", permission: "ledger:journals:post", tag: "ledger", requestBody: true },
+  { method: "post", path: "/v1/ledger/balances/rebuild", summary: "Rebuild cached balances from the journal lines", permission: "ledger:journals:post", tag: "ledger" },
   { method: "post", path: "/v1/ledger/recon/runs", summary: "Match an imported statement against the ledger", permission: "ledger:recon:run", tag: "ledger", requestBody: true },
   { method: "get", path: "/v1/ledger/recon/runs/{id}", summary: "One reconciliation run with its matches and exceptions", permission: "ledger:recon:read", tag: "ledger" },
   { method: "post", path: "/v1/ledger/recon/matches/{id}/decide", summary: "Confirm or reject a proposed match", permission: "ledger:recon:confirm", tag: "ledger", requestBody: true },
@@ -306,8 +313,8 @@ const HAND_WRITTEN: Op[] = [
   // ADR-0073 — the command center.
   { method: "post", path: "/v1/ai/command/runs", summary: "Run the bounded multi-round command loop; consequential tools become proposals, never executions", permission: "core:ai:invoke", tag: "ai", requestBody: true },
   { method: "get", path: "/v1/ai/command/proposals", summary: "List command-center proposals by state (default: proposed)", permission: "ai:command:read", tag: "ai" },
-  { method: "post", path: "/v1/ai/command/proposals/{id}/dismiss", summary: "Dismiss a proposal — an explicit human decision", permission: "ai:command:read", tag: "ai", requestBody: true },
-  { method: "post", path: "/v1/ai/command/proposals/{id}/action", summary: "Execute a proposal through the module's real engine path; the approval gate fires there", permission: "core:approvals:decide", tag: "ai", requestBody: true },
+  { method: "post", path: "/v1/ai/command/proposals/{id}/dismiss", summary: "Dismiss a proposal — an explicit human decision", permission: "ai:command:read", tag: "ai" },
+  { method: "post", path: "/v1/ai/command/proposals/{id}/action", summary: "Execute a proposal through the module's real engine path; the approval gate fires there", permission: "core:approvals:decide", tag: "ai" },
   // The killswitch is `pause`, not `write`: compliance may pull it mid-incident
   // without also being able to reconfigure the agent. A reason is required.
   { method: "post", path: "/v1/ai/agents/{key}/pause", summary: "Pause an agent", permission: "ai:agents:pause", tag: "ai", requestBody: true },
@@ -357,7 +364,7 @@ const HAND_WRITTEN: Op[] = [
   { method: "post", path: "/v1/analytics/ask", summary: "Compile a question in words into a report definition over the caller's own catalogue (gateway purpose analytics.ask, audited); runs nothing, 422 ask_refused rather than a guess", permission: "analytics:reports:run", tag: "analytics", requestBody: true },
   { method: "get", path: "/v1/analytics/runs/{id}", summary: "A completed run with its rows, totals and truncation flag", permission: "analytics:reports:read", tag: "analytics" },
   { method: "post", path: "/v1/analytics/exports", summary: "Render a run to xlsx, pdf, csv or json", permission: "analytics:exports:create", tag: "analytics", requestBody: true },
-  { method: "get", path: "/v1/analytics/exports", summary: "The caller's recent exports and their state", permission: "analytics:exports:create", tag: "analytics" },
+  { method: "get", path: "/v1/analytics/exports", summary: "The caller's recent exports and their state; reading the register is gated by the download permission, not the create one", permission: "analytics:exports:download", tag: "analytics" },
   { method: "get", path: "/v1/analytics/exports/{id}/download", summary: "Download a rendered export", permission: "analytics:exports:download", tag: "analytics" },
   { method: "get", path: "/v1/analytics/feed/{dataset}", summary: "Incremental NDJSON feed of one dataset for a warehouse or BI tool", permission: "analytics:exports:create", tag: "analytics" },
   { method: "get", path: "/v1/analytics/schedules", summary: "Report schedules and their next run", permission: "analytics:schedules:read", tag: "analytics" },
@@ -424,8 +431,22 @@ const HAND_WRITTEN: Op[] = [
   // Signal. Brief in, N compliance-checked ar/en variants out — the
   // Meta/Google publish half is credential-blocked and out of scope.
   { method: "post", path: "/v1/signal/campaigns/{id}/plan", summary: "Plan a campaign in three ranked options, each with a probability of success and the reasons behind it, suggesting and linking a targeting pool when the campaign has none", permission: "signal:campaigns:update", tag: "signal", requestBody: true },
+  { method: "get", path: "/v1/signal/demand/forward", summary: "Report where demand is heading from leading indicators, as a direction rather than a forecast (docs/17 \u00a7SIG-036)", permission: "signal:campaigns:read", tag: "signal" },
+  // SIG-061: the demand the panel would not price. A quote request every provider declined is a
+  // product-market gap, not a funnel problem, and only this view separates the two.
+  { method: "get", path: "/v1/signal/demand/latent", summary: "Quotes the panel would not price, by product and channel, each cell above the k-anonymity floor with the providers' own decline reasons (docs/17 \u00a7SIG-061)", permission: "signal:spend:read", tag: "signal" },
+  { method: "get", path: "/v1/signal/segments/value", summary: "Rank segments by expected value rather than volume, and say so when no cost per request is configured (docs/17 \u00a7SIG-037)", permission: "signal:spend:read", tag: "signal" },
+  // SIG-059, and the commercial argument it exists to win. Every aggregator reports policies it
+  // "generated"; the carrier's objection is that those people would have bought anyway. This is
+  // the only surface that answers it, and it refuses to answer without a control group.
+  { method: "get", path: "/v1/signal/incrementality/readout", summary: "Compare a withheld holdout against the treated pool, intention-to-treat, and state a lift only when the sample supports one \u2014 otherwise `underpowered` with what it still needs (docs/modules/signal.md \u00a7SIG-059)", permission: "signal:spend:read", tag: "signal" },
+  { method: "post", path: "/v1/signal/audiences/reach", summary: "Measure how many customers a selection actually reaches, as an intersection rather than the smallest marginal, with a count under the k-anonymity floor withheld rather than flagged (docs/17 \u00a7SIG-028)", permission: "signal:audiences:estimate", tag: "signal", requestBody: true },
+  { method: "post", path: "/v1/signal/audiences/overlap", summary: "Measure how much two selections share, so a plan does not buy the same people twice \u2014 the intersection, both differences and the union (docs/17 \u00a7SIG-028)", permission: "signal:audiences:estimate", tag: "signal", requestBody: true },
   { method: "post", path: "/v1/signal/audiences/suggest", summary: "Propose a targetable audience for a subject from k-anonymous attribute counts, with the reason each band was chosen (docs/17 \u00a7SIG-025; protected attributes excluded per \u00a7SIG-034)", permission: "signal:audiences:estimate", tag: "signal", requestBody: true },
   { method: "post", path: "/v1/signal/audiences/{id}/lookalike", summary: "Expand a seed audience into a new audience of the customers most like it (docs/17 §SIG-028, ADR-0113): body {size 1..5000, name?}. Scored on the domain pack's targetable axes only, never a protected attribute (§SIG-034); only people who consented to marketing and profiling are read or returned, suppression always applies, and the new audience's consentPurposes is the strictest basis its members share. 409 when the seed's consented members or shared cells fall under the k-anonymity floor", permission: "signal:audiences:create", tag: "signal", requestBody: true },
+  // SIG-060. The renderer existed and was tested in both locales; nothing could ask it for a
+  // table, so the one creative the simulated panel rewarded for honesty was unreachable.
+  { method: "post", path: "/v1/signal/creatives/coverage-table", summary: "Render a coverage table from approved rows, listing exclusions as prominently as inclusions; a row without a clause or schedule is refused with the row named (docs/17 \u00a7SIG-060)", permission: "signal:creatives:generate", tag: "signal", requestBody: true },
   { method: "post", path: "/v1/signal/creatives/generate", summary: "Generate ad-copy variants from a brief, compliance-checked and audited per locale", permission: "signal:creatives:generate", tag: "signal", requestBody: true },
   { method: "post", path: "/v1/signal/creatives/image", summary: "Generate a hero/post image from a prompt (ADR-0060); stores bytes to R2 and returns a data URL for immediate preview", permission: "signal:creatives:generate", tag: "signal", requestBody: true },
   // docs/modules/signal.md §8 clause 1, the half that did not exist: the
@@ -433,7 +454,7 @@ const HAND_WRITTEN: Op[] = [
   // Meta+Google", and until this route there was no publish path at all.
   // Consequential: gated on the signal.creative_publish approval, 202 when it
   // queues, one placement row per (creative, provider), PAUSED on the platform.
-  { method: "post", path: "/v1/signal/creatives/{id}/publish", summary: "Place a cleared creative on the connected ad platforms (Meta, Google) as PAUSED ads; idempotent per (creative, provider) and 202 when the signal.creative_publish approval queues it", permission: "signal:creatives:approve", tag: "signal", requestBody: true },
+  { method: "post", path: "/v1/signal/creatives/{id}/publish", summary: "Place a cleared creative on the connected ad platforms (Meta, Google) as PAUSED ads; idempotent per (creative, provider) and 202 when the signal.creative_publish approval queues it. Publishing is its own capability, separate from approving it", permission: "signal:creatives:publish", tag: "signal", requestBody: true },
   { method: "post", path: "/v1/signal/watch/run", summary: "The anomaly guard by hand: a spend spike or a tracking break pauses the campaign, audits it, announces signal.anomaly.detected and puts a notice in the inbox of whoever runs campaigns (docs/modules/signal.md §2.3)", permission: "signal:autopilot:run", tag: "signal" },
   { method: "get", path: "/v1/signal/next", summary: "What to do next, worst first: each suggestion carries the figures that produced it and the screen (with its permission) that acts on it — whitespace from SCOUT, cleared-but-unpublished copy, unbounded budgets, consent mismatches, stale or losing answer pages and experiments that cannot conclude", permission: "signal:campaigns:read", tag: "signal" },
   // J-M3. A week with no sample reports share: null, never 0.
@@ -469,7 +490,7 @@ const HAND_WRITTEN: Op[] = [
   // pipelines, gated ahead of generic CRUD so neither accepts a fabricated body.
   { method: "post", path: "/v1/north/briefings/generate", summary: "Generate an executive briefing from live metric snapshots, numeric claims verified against the input", permission: "north:briefings:generate", tag: "north", requestBody: true },
   { method: "get", path: "/v1/north/briefings/{id}/grounding", summary: "The grounding proof behind a briefing: which facts were retrieved, coverage, contradictions and whether any sampling was used (ADR-0118)", permission: "north:briefings:read", tag: "north" },
-  { method: "post", path: "/v1/north/briefings/{id}/read", summary: "Record that the reader opened this briefing. Once per reader per briefing per UTC day, so a refresh is not a second read; audited as north.briefing.generated (J-E1)", permission: "north:briefings:read", tag: "north", requestBody: true },
+  { method: "post", path: "/v1/north/briefings/{id}/read", summary: "Record that the reader opened this briefing. Once per reader per briefing per UTC day, so a refresh is not a second read; audited as north.briefing.generated (J-E1)", permission: "north:briefings:read", tag: "north" },
   // docs/12-security-compliance.md §5: the control → evidence map, live. Gated
   // on `core:audit:read` because its reader is the person who can already read
   // the trail behind it.
@@ -518,6 +539,11 @@ const HAND_WRITTEN: Op[] = [
   { method: "post", path: "/v1/axis/cases/import", summary: "Bulk-import cases from CSV (AXIS-001). Per-row honest: the response names every line that failed and why; duplicate refs are counted, not errors", permission: "axis:cases:create", tag: "axis", requestBody: true },
   { method: "post", path: "/v1/axis/cases/bulk", summary: "Bulk actions on cases — assign, reprioritise, close, tag (AXIS-007). Per-row permission checks and audit; the response names every case that failed and why", permission: "axis:cases:update", tag: "axis", requestBody: true },
   { method: "post", path: "/v1/signal/outreach/run", summary: "Run the acquisition outreach sweep now — draft, consent-gate, approval-gate, send, and record the lead touch (also runs on the nightly tick)", permission: "signal:outreach:send", tag: "signal" },
+  // The spend write path the import feeds: a manual line, and the correction of one. Both were
+  // reachable by HTTP and invisible to the SDK.
+  { method: "post", path: "/v1/signal/spend", summary: "Record one spend line (campaign, channel, day, amountMinor, currency) idempotently; a (campaign, channel, day) already held is corrected, not doubled", permission: "signal:spend:write", tag: "signal", requestBody: true },
+  { method: "patch", path: "/v1/signal/spend/{id}", summary: "Correct a recorded spend line; the campaign is fixed, the amount and delivery numbers are not", permission: "signal:spend:write", tag: "signal", requestBody: true },
+  { method: "put", path: "/v1/signal/spend/{id}", summary: "Correct a recorded spend line (same handler as PATCH)", permission: "signal:spend:write", tag: "signal", requestBody: true },
   { method: "post", path: "/v1/signal/spend/import", summary: "Import spend actuals from CSV (day, campaignId, channel, amountMinor, currency, impressions, clicks, conversions). Per-line honest; a (campaign, channel, day) already held is corrected, not doubled", permission: "signal:spend:write", tag: "signal", requestBody: true },
   { method: "post", path: "/v1/signal/spend/pull", summary: "Pull daily spend from every connected ad account (Google Ads, Meta; connectors on transport `ads`) through the import's write path — optional body {since, until} as YYYY-MM-DD, default the last three whole days, at most 31. A tenant with no ad connector gets connectors: 0 and nothing changes", permission: "signal:spend:write", tag: "signal", requestBody: true },
   { method: "post", path: "/v1/signal/conversions/export", summary: "Report attributed binds with their value to every connected ad account that takes conversions (Google Ads offline click conversions by gclid; Meta Conversions API by fbclid, or SHA-256 email/phone only under data-sharing consent) so the platforms bid on value (SIG-032, ADR-0112). The same run the nightly tick makes. Each bind goes to an account once; a bind whose customer has not consented to marketing is skipped. Stands down (standDown: no_value_rule) until moduleConfig.signal.settings.conversionValue is set to {basis: commission} or {basis: premium_rate, ratePpm}", permission: "signal:spend:write", tag: "signal" },
@@ -544,7 +570,7 @@ const HAND_WRITTEN: Op[] = [
   { method: "post", path: "/v1/ledger/metric-pins/{id}/countersign/{side}", summary: "Countersign one side (tenant|counterparty) of a metric pin; two different seats, the counterparty's with its evidence", permission: "ledger:metric_pins:countersign", tag: "ledger", requestBody: true },
   { method: "get", path: "/v1/ledger/fx-revaluation", summary: "What a period-end FX revaluation of open foreign balances would post (docs/19 §5.3)", permission: "ledger:journals:read", tag: "ledger" },
   { method: "post", path: "/v1/ledger/fx-revaluation", summary: "Post the period-end FX revaluation; idempotent per period", permission: "ledger:journals:post", tag: "ledger" },
-  { method: "post", path: "/v1/north/metrics/{key}/values", summary: "Push grand-total values for a metric the snapshotter does not compute (docs/30 NORTH 3)", permission: "north:metrics:write", tag: "north" },
+  { method: "post", path: "/v1/north/metrics/{key}/values", summary: "Push grand-total values for a metric the snapshotter does not compute (docs/30 NORTH 3)", permission: "north:metrics:write", tag: "north", requestBody: true },
   { method: "post", path: "/v1/north/metrics/import", summary: "Import metric values from a CSV (metric,period,value); one push per metric, per-line errors", permission: "north:metrics:write", tag: "north", requestBody: true },
   { method: "post", path: "/v1/north/boardpacks/{id}/approve", summary: "Sign off a rendered board pack: review → final (docs/30 NORTH 5)", permission: "north:boardpacks:approve", tag: "north" },
   { method: "post", path: "/v1/north/boardpacks/{id}/distribute", summary: "Send an approved board pack to named people (ids or emails): one notice each and a line in its distribution log", permission: "north:boardpacks:distribute", tag: "north", requestBody: true },

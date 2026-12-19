@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { PolicyJson, EntitlementsJson, schema } from "@lyra/db";
 import { permissionsForRole, type Actor, type Ctx } from "@lyra/core";
-import { onExperimentConcluded, verdictOf } from "./scout-validate.js";
+import { onExperimentConcluded, verdictOf, verifiedVerdict } from "./scout-validate.js";
 
 // The validation half of the SCOUT loop. These tests pin the contract the
 // radar stands on: a concluded experiment decides its whitespace's fate
@@ -86,9 +86,15 @@ beforeEach(async () => {
 });
 
 describe("verdictOf", () => {
-  it("validates significant non-negative lift", () => {
-    expect(verdictOf({ significant: true, liftBps: 1_200 })).toBe("validated");
-    expect(verdictOf({ significant: true, liftBps: 0 })).toBe("validated");
+  it("validates a result whose recorded arms actually separate", () => {
+    // 10% against 12% on 5,000 per arm: p ~ 0.999, clears even a corrected threshold.
+    expect(verdictOf({ significant: true, liftBps: 1_200, control: { samples: 5_000, conversions: 500 }, variant: { samples: 5_000, conversions: 600 } })).toBe("validated");
+  });
+
+  it("parks a self-reported significance with no counts to check it against", () => {
+    // This is the case the old contract called "validated". A boolean typed into a form is
+    // not a finding, and `validated` is the badge the radar shows a buyer.
+    expect(verdictOf({ significant: true, liftBps: 1_200 })).toBe("parked");
   });
 
   it("parks insignificant lift however large", () => {
@@ -108,7 +114,12 @@ describe("verdictOf", () => {
 describe("onExperimentConcluded", () => {
   it("stamps validated and emits the event for a winning experiment", async () => {
     const whitespaceId = await seedWhitespace("validating");
-    const experiment = await seedExperiment(whitespaceId, { significant: true, liftBps: 1_500 });
+    const experiment = await seedExperiment(whitespaceId, {
+      significant: true,
+      liftBps: 1_500,
+      control: { samples: 5_000, conversions: 500 },
+      variant: { samples: 5_000, conversions: 600 }
+    });
 
     expect(await onExperimentConcluded(ctx, experiment)).toBe(true);
     const [row] = await ctx.db.select().from(schema.scoutWhitespaces).where(eq(schema.scoutWhitespaces.id, whitespaceId));
@@ -150,5 +161,66 @@ describe("onExperimentConcluded", () => {
     expect(await onExperimentConcluded(other, experiment)).toBe(false);
     const [row] = await ctx.db.select().from(schema.scoutWhitespaces).where(eq(schema.scoutWhitespaces.id, whitespaceId));
     expect(row?.status).toBe("validating");
+  });
+});
+
+/* ------------------------------------------------ the badge has to be earned */
+//
+// `validated` is what the radar shows a buyer, so it must cost something. The verdict is now
+// recomputed from the arms when they were recorded, and refuses when they were not.
+
+describe("verifiedVerdict — what the badge rests on", () => {
+  it("names the counts as the basis when the arms were recorded", () => {
+    const v = verifiedVerdict({
+      significant: true,
+      liftBps: 1_200,
+      control: { samples: 5_000, conversions: 500 },
+      variant: { samples: 5_000, conversions: 600 }
+    });
+    expect(v.verdict).toBe("validated");
+    expect(v.basis).toBe("measured");
+    expect(v.readout).not.toBeNull();
+  });
+
+  it("ignores the analyst's boolean when the counts disagree with it", () => {
+    // The analyst says significant; 500 vs 505 on 5,000 is noise.
+    const v = verifiedVerdict({
+      significant: true,
+      liftBps: 1_200,
+      control: { samples: 5_000, conversions: 500 },
+      variant: { samples: 5_000, conversions: 505 }
+    });
+    expect(v.verdict).toBe("parked");
+    expect(v.basis).toBe("measured");
+  });
+
+  it("parks when the counts are too small for any verdict", () => {
+    const v = verifiedVerdict({
+      significant: true,
+      liftBps: 5_000,
+      control: { samples: 40, conversions: 2 },
+      variant: { samples: 40, conversions: 12 }
+    });
+    expect(v.verdict).toBe("parked");
+    expect(v.reason).toContain("too few");
+  });
+
+  it("refuses a claim with no arms, and says so", () => {
+    const v = verifiedVerdict({ significant: true, liftBps: 9_000 });
+    expect(v.verdict).toBe("parked");
+    expect(v.basis).toBe("self_reported");
+    expect(v.reason).toContain("cannot be checked");
+  });
+
+  it("tightens the threshold when more variants were tested", () => {
+    // A winning-looking pair that clears one comparison and not five.
+    const arms = {
+      significant: true,
+      liftBps: 1_100,
+      control: { samples: 5_000, conversions: 500 },
+      variant: { samples: 5_000, conversions: 555 }
+    };
+    expect(verifiedVerdict(arms).verdict).toBe("validated");
+    expect(verifiedVerdict({ ...arms, variantsTested: 5 }).verdict).toBe("parked");
   });
 });

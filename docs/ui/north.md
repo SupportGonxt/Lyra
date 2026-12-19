@@ -1142,20 +1142,24 @@ null is only expressible through a JSON field.
 - *Permission denied (workspace)*: standard route error, "Your roles do not
   include access to this area."
 
-**The deleted-records view.** Where the actor holds the tab's delete permission, a
-third filter appears: "Live records" / "Deleted records". Switching to deleted
-bands the list with a warning-tinted status bar reading "You are looking at
-deleted records. They stay out of the live list until you restore them." plus a
-"Back to live records" link, and appends a "Restore" button column. Deleted rows
-are **not** links — their record page would 404.
+**The deleted-records view.** On the one tab that soft-deletes — **Reports** —
+where the actor also holds its delete permission, a third filter appears: "Live
+records" / "Deleted records". Switching to deleted bands the list with a
+warning-tinted status bar reading "You are looking at deleted records. They stay
+out of the live list until you restore them." plus a "Back to live records"
+link, and appends a "Restore" button column. Deleted rows are **not** links —
+their record page would 404. The other deletable tabs (Dashboards, Schedules,
+Saved views) delete permanently and offer no filter.
 
 **AI surfaces.** None on any of the eight tabs.
 
 **Actions and consequences.**
-- Create — writes a row. Reversible via soft delete.
-- Delete — soft delete, confirmed with a native `confirm()` carrying the copy
-  "Delete this record? It is retained for audit and can be restored by an
-  administrator."
+- Create — writes a row.
+- Delete — confirmed once with a native `confirm()` whose copy tells the tab's
+  truth. **Reports** alone soft-deletes: "Delete this record? It is retained for
+  audit and can be restored by an administrator." Dashboards, Schedules and
+  Saved views delete permanently: "Delete this record? It is deleted permanently
+  and cannot be undone."
 - **Creating an export from the Exports tab is irreversible** — it renders and
   stores bytes and writes a permanent register row. It is offered through the same
   ordinary "+ New" disclosure as every other create, with no additional weight,
@@ -1249,8 +1253,9 @@ confirmation at all unless the tab declared an action — the page simply re-ren
 
 **AI surfaces.** None.
 
-**Actions and consequences.** Delete is soft and confirmed once with the native
-dialog. Save is a PATCH. Neither is irreversible; an administrator can restore.
+**Actions and consequences.** Delete is confirmed once with the native dialog.
+Only **Reports** soft-deletes, and there an administrator can restore; a delete
+on Dashboards, Schedules or Saved views is permanent. Save is a PATCH.
 Note that **no analytics resource declares any API-owned action**, so the Actions
 section never renders here — which is exactly why schedules cannot be paused.
 
@@ -1333,9 +1338,12 @@ This is the module's time series and it is presented as a flat table. There is n
 chart of a metric over time anywhere in `/north`.
 
 #### Tab 3 — Briefings
-Read `north:briefings:read`, create `north:briefings:generate`, update
-`north:briefings:approve`. Sorted `date` desc. Filters: Audience (Exec / Board /
-Investor), Status (Draft / Review / Published).
+Read `north:briefings:read`, update `north:briefings:approve`. No create form
+on this tab: a briefing is generated on the bespoke `/north/brief` screen
+(`POST /v1/north/briefings/generate`, gated `north:briefings:generate`) — there
+is no collection-create route to hand-write a row against. Sorted `date` desc.
+Filters: Audience (Exec / Board / Investor), Status (Draft / Review /
+Published).
 
 | Column | Header | Type | Align |
 |---|---|---|---|
@@ -1351,7 +1359,7 @@ Investor), Status (Draft / Review / Published).
 | `approvedBy` | Approved by | text | start |
 | `publishedAt` | Published | datetime | start |
 
-Create: `date`\*, `audience`, `locale`. Editable: `status` only.
+Editable: `status` only.
 
 **This is the module's flagship AI artefact and it is rendered as a table row.**
 The narrative is a reference string, the highlights are truncated JSON, and the
@@ -1950,6 +1958,7 @@ again" · "Reference {id}" · "Search" · "Apply" · "Clear" · "All" · "New" �
 "Create" · "Save changes" · "Delete" · "Cancel" · "Edit" · "Open" · "Back to list" ·
 "Next" · "Previous" · "Working…" · "Saved" · "Yes" · "No" · "Actions" · "Delete this
 record? It is retained for audit and can be restored by an administrator." ·
+"Delete this record? It is deleted permanently and cannot be undone." ·
 "Restore" · "Records shown" · "Live records" · "Deleted records" · "You are looking
 at deleted records. They stay out of the live list until you restore them." · "Back
 to live records" · "Record" · "Details" · "History" · "Created" · "Updated" ·

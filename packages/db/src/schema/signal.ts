@@ -274,6 +274,15 @@ export const prospects = sqliteTable(
     /** What the model may say about why: the event's own facts, nothing more. */
     evidenceJson: text("evidence_json").notNull().default("{}"),
     score: integer("score").notNull().default(0), // 0-100
+    /**
+     * What the identified need is worth a year, in minor units of the tenant's
+     * currency — sized from the fact that raised the prospect (the expired
+     * quote's best premium, the churning policy's premium), never invented:
+     * null is unsized, and `valueBasis` in evidenceJson says which. The
+     * acquisition sweep ranks on score × a weight clamped around this
+     * (signal-outreach.ts audienceMemberIds).
+     */
+    estAnnualPremiumMinor: integer("est_annual_premium_minor"),
     state: text("state").notNull().default("open"),
     sourceRef: text("source_ref"), // the row the event was about
     createdAt: integer("created_at").notNull(),
@@ -446,4 +455,95 @@ export const brandKits = sqliteTable(
     updatedAt: integer("updated_at").notNull()
   },
   (t) => [uniqueIndex("signal_brand_kits_uq").on(t.tenantId)]
+);
+
+/**
+ * The incrementality study's durable record (ADR-0131,
+ * docs/specs/acquisition-uplift-design.md §3.1). Append-only.
+ *
+ * SIG-059's holdout is a pure hash — the sender applies it and forgets, so the
+ * control arm was never written down: `holdout ∧ ¬converted` is unrecoverable in
+ * principle and per-segment uplift was unmeasurable. This log is the record. One
+ * row per audience member who reached the holdout check in `recipientsFor`, sent
+ * or skipped, so the intention-to-treat denominator survives.
+ *
+ * `arm` is the randomization (what the hash decided, feature-independent, so it
+ * stays a valid control under any targeting policy); `disposition` is what
+ * actually happened (the eligibility filters). Both arms face the same downstream
+ * filters, so the ITT arms are defined by `arm`, not `disposition`: a treated
+ * person later skipped for no consent is still treated-eligible. `holdoutBps` and
+ * `saltVersion` are captured at decision time, so a later config change cannot
+ * re-attribute history — the drift the pure-hash recompute was exposed to.
+ */
+export const holdoutAssignments = sqliteTable(
+  "signal_holdout_assignments",
+  {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    customerId: text("customer_id").notNull(),
+    campaignId: text("campaign_id"),
+    audienceId: text("audience_id"),
+    /**
+     * Segment dimensions recorded at decision time, so re-segmenting never needs a
+     * migration: `reason` = prospect.reason; product/channel mirror the demand-side
+     * cell `segmentValue` ranks on.
+     */
+    reason: text("reason"),
+    productId: text("product_id"),
+    channelId: text("channel_id"),
+    /** The randomization: treated|holdout. */
+    arm: text("arm").notNull(),
+    /** sent|held_out|skipped_suppressed|skipped_no_consent|skipped_no_channel|skipped_cap. */
+    disposition: text("disposition").notNull(),
+    /** Holdout bps in force at decision time — versioned so drift cannot corrupt the window. */
+    holdoutBps: integer("holdout_bps").notNull(),
+    /** The holdoutSalt value in force at decision time. */
+    saltVersion: text("salt_version").notNull(),
+    ts: integer("ts").notNull()
+  },
+  (t) => [
+    index("signal_holdout_assignments_ts_idx").on(t.tenantId, t.ts),
+    index("signal_holdout_assignments_arm_idx").on(t.tenantId, t.arm, t.disposition),
+    index("signal_holdout_assignments_seg_idx").on(
+      t.tenantId,
+      t.reason,
+      t.productId,
+      t.channelId,
+      t.arm
+    )
+  ]
+);
+
+/**
+ * The lines a customer holds, accumulated forward-only from `axis.policy.issued`
+ * (ADR-0131, docs/specs/acquisition-uplift-design.md §3.2).
+ *
+ * The event's `productId` + `premiumMinor` were discarded — the consumer only
+ * flipped the prospect to `converted` (signal-prospects.ts:223-226). Capturing
+ * them gives "lines held, at what money" with no new cross-module read (CLAUDE.md
+ * rule 6): the facts ride the event. Forward-only, never backfilled (ADR-0130:
+ * no invented history) — the ledger fills as policies issue from deploy onward.
+ * Whitespace is then "lines revealed-wanted minus lines held", sized only from
+ * money on the wire, never from a per-line benchmark (none exists anywhere).
+ */
+export const customerHoldings = sqliteTable(
+  "signal_customer_holdings",
+  {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    customerId: text("customer_id").notNull(),
+    productId: text("product_id"),
+    /** Resolved from core_products.line at write (core-owned, rule-6-exempt). */
+    line: text("line"),
+    /** The money the policy event carried; null is unsized (ADR-0130). */
+    premiumMinor: integer("premium_minor"),
+    currency: text("currency"),
+    /** The policy id this came from. */
+    policyRef: text("policy_ref"),
+    updatedAt: integer("updated_at").notNull()
+  },
+  (t) => [
+    uniqueIndex("signal_customer_holdings_uq").on(t.tenantId, t.customerId, t.productId),
+    index("signal_customer_holdings_customer_idx").on(t.tenantId, t.customerId)
+  ]
 );

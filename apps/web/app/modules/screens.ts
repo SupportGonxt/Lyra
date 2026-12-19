@@ -39,6 +39,7 @@ export const ORBIT_SCREENS: readonly ModuleScreen[] = [
 export const SIGNAL_SCREENS: readonly ModuleScreen[] = [
   { href: "/signal/cockpit", permission: "signal:campaigns:read" },
   { href: "/signal/studio", permission: "signal:campaigns:read" },
+  { href: "/signal/demand", permission: "signal:spend:read" },
   { href: "/signal/audience-value", permission: "signal:audiences:read" },
   { href: "/signal/answer-engines", permission: "signal:aeo:read" },
   { href: "/signal/experiments", permission: "signal:experiments:read" },

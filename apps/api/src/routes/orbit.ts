@@ -6,6 +6,7 @@ import { badRequest, require_,
 import { portalLink } from "../portal-link.js";
 import { body } from "../http.js";
 import { must } from "../rows.js";
+import { roomName } from "../engines/orbit-room.js";
 import { dispatchOutbound } from "../engines/orbit-channel-outbound.js";
 import { sweepRenewals } from "../engines/renewals.js";
 import { sweepRouting } from "../engines/orbit-routing.js";
@@ -45,7 +46,7 @@ orbitRoutes.post("/conversations/:id/turns", async (c) => {
   await must(ctx, schema.orbitConversations, conversationId, "conversation");
   const input = await body(c, TurnBody);
 
-  const room = c.env.AGENT_ROOM.get(c.env.AGENT_ROOM.idFromName(`${ctx.tenantId}:${conversationId}`));
+  const room = c.env.AGENT_ROOM.get(c.env.AGENT_ROOM.idFromName(roomName(ctx.tenantId, conversationId)));
   const result = await room.turn({ tenantId: ctx.tenantId, conversationId, ts: ctx.now, ...input });
   return c.json(result, 201);
 });

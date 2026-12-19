@@ -146,6 +146,104 @@ export interface HoldoutCohort {
 }
 
 /** Mirrors packages/core/src/signal-holdout.ts `HoldoutReadout`, the body of GET /v1/signal/holdout/readout. */
+/* --- Demand we could not price, and whether outreach caused anything --------
+ * Mirrors apps/api/src/engines/signal-latent-demand.ts and
+ * packages/core/src/signal-incrementality.ts. Both answer a question the
+ * spend-led views cannot: latent demand is the panel saying "we don't write
+ * that risk", and incrementality is the difference between "we reached people"
+ * and "we caused something".
+ */
+
+export interface LatentReason {
+  /** `declined` | `referred` | `timeout` | `error` | `no_answer`. */
+  reason: string;
+  declineReason: string | null;
+  count: number;
+}
+
+export interface LatentCell {
+  productId: string;
+  channelId: string;
+  requests: number;
+  unpriced: number;
+  unpricedRate: number;
+  reasons: LatentReason[];
+  /** Under the disclosure floor: the count is shown, the reasons are withheld. */
+  suppressed: boolean;
+}
+
+export interface LatentDemand {
+  cells: LatentCell[];
+  requestsConsidered: number;
+  unpricedConsidered: number;
+  floor: number;
+}
+
+// Mirror of @lyra/core's IncrementalityObservation / IncrementalityReadout (the readout route's
+// JSON). Kept field-for-field so a stale mirror cannot render a number the API stopped sending —
+// the arms carry `converted` + `ratePct` (not the old `binds`), and the readout has no `holdoutBps`.
+export interface IncrementalityArm {
+  eligible: number;
+  converted: number;
+  ratePct: number | null;
+}
+
+export interface Incrementality {
+  verdict: "lift_proven" | "lift_reversed" | "inconclusive" | "underpowered" | "no_holdout" | "no_demand";
+  scope: string;
+  treated: IncrementalityArm;
+  holdout: IncrementalityArm;
+  absoluteLiftPct: number | null;
+  relativeLiftPct: number | null;
+  zScore: number | null;
+  neededPerArm: number | null;
+}
+
+/** Mirror of the per-segment readout (ADR-0131 §3.5): GET .../incrementality/readout?segment=reason
+ *  answers `{segment, cells}`, each cell one global readout cut on a segment key. `source` says
+ *  where the arms came from — the durable assignment log ("log"), or the recomputed-hash fallback
+ *  ("recomputed"), which a later holdout-config change would re-split. */
+export interface SegmentCell extends Incrementality {
+  /** The segment value — for `segment=reason`, the prospect reason logged at the decision. */
+  key: string;
+  source: "log" | "recomputed";
+}
+
+export interface SegmentReadoutResponse {
+  segment: string;
+  cells: SegmentCell[];
+}
+
+export interface IncrementalitySummary {
+  /** `dem.v.<verdict>` — the screen never invents a verdict word of its own. */
+  verdictKey: string;
+  tone: "accent" | "warn" | "neutral";
+  /** Whether the readout is entitled to show a number at all. */
+  showsLift: boolean;
+}
+
+export function incrementalitySummary(v: Incrementality): IncrementalitySummary {
+  return {
+    verdictKey: `dem.v.${v.verdict}`,
+    // Only a measured loss is a warning: "inconclusive" and "underpowered" are the honest
+    // states of a young study, and colouring them red would push someone to stop reading early.
+    tone: v.verdict === "lift_proven" ? "accent" : v.verdict === "lift_reversed" ? "warn" : "neutral",
+    // The gate the whole feature exists for: no lift figure without a control group. It is
+    // verdict-first on purpose. A payload that says `no_holdout` and still carries a percentage
+    // is a stale or broken readout, and the screen must not print the number just because it
+    // arrived — the verdict is the one that was computed against the arms.
+    showsLift: (v.verdict === "no_holdout" || v.verdict === "no_demand" ? false : true) && v.absoluteLiftPct !== null
+  };
+}
+
+/** The reasons, worst first, as one line — the provider's own words where they gave any. */
+export function latentReasons(cell: LatentCell): string {
+  return [...cell.reasons]
+    .sort((a, b) => b.count - a.count)
+    .map((r) => `${r.declineReason ?? r.reason} (${r.count})`)
+    .join(" · ");
+}
+
 export interface HoldoutReadout {
   status: "ok" | "no_holdout" | "no_conversions" | "no_spend";
   since: number;
@@ -1494,6 +1592,45 @@ const LABELS: Record<string, Record<string, string>> = {
 
     /* audience value */
     "aud.title": "Audiences and value",
+    "dem.title": "Where the market says no",
+    "dem.lede": "Quotes no provider would price, and whether our outreach caused anything at all.",
+    "dem.caption": "Quotes the panel would not price, by product and channel",
+    "dem.requests": "Requests",
+    "dem.unpriced": "Not priced",
+    "dem.rate": "Unpriced",
+    "dem.reasons": "Why the panel said no",
+    "dem.suppressed": "Withheld",
+    "dem.suppressedHint": "Fewer than {n} unanswered requests. The count is shown; the reasons are withheld.",
+    "dem.floor": "Disclosure floor: {n}",
+    "dem.empty": "No quote requests in this window",
+    "dem.emptyBody": "Latent demand appears when a request reaches the panel and nobody prices it.",
+    "dem.incTitle": "Did our outreach cause anything",
+    "dem.incLede": "Measured against a withheld group of the same people, not against last month.",
+    "dem.verdict": "Verdict",
+    "dem.treated": "Contacted",
+    "dem.holdout": "Withheld from contact",
+    "dem.lift": "Absolute lift",
+    "dem.relLift": "Relative lift",
+    "dem.z": "z score",
+    "dem.needed": "Needed per arm",
+    "dem.scope": "Covers owned outreach only: an ad may still have reached a withheld person.",
+    "dem.v.lift_proven": "Lift proven",
+    "dem.v.lift_reversed": "Lower than the withheld group",
+    "dem.v.inconclusive": "No difference we can call",
+    "dem.v.underpowered": "Too few people to call it",
+    "dem.v.no_holdout": "No holdout configured",
+    "dem.v.no_demand": "No demand in this window",
+    "dem.noHoldoutAction": "Switch a holdout on in Signal settings before reading any lift.",
+    "dem.openCockpit": "Open the cockpit",
+    "dem.audience": "Held out",
+    "dem.segTitle": "Uplift by prospect reason",
+    "dem.segLede": "The same measured question, cut by why each person was a prospect — each reason against its own withheld group.",
+    "dem.segReason": "Prospect reason",
+    "dem.segAlert": "Outreach may be hurting this segment — pause and review before the next send; nothing stops automatically.",
+    "dem.segNeeds": "Needs {n} more eligible people per arm before this can be called.",
+    "dem.segCollecting": "Collecting data",
+    "dem.segEmpty": "No segments yet",
+    "dem.segEmptyBody": "Segments appear once outreach starts logging who was treated and who was withheld; the study collects data from the first send onward.",
     "aud.lede": "What each audience is worth against what it costs to reach.",
     "aud.caption": "Value, cost and conversion per audience",
     "aud.size": "Size",
@@ -1742,6 +1879,7 @@ const LABELS: Record<string, Record<string, string>> = {
     lp: "Landing page",
     email: "Email",
     social: "Social post",
+    paid_social: "Paid social ad",
     video_script: "Video script",
     image: "Image",
     pending: "Not checked yet",
@@ -2214,6 +2352,45 @@ const LABELS: Record<string, Record<string, string>> = {
 
     /* audience value */
     "aud.title": "الجماهير والقيمة",
+    "dem.title": "حيث يقول السوق لا",
+    "dem.lede": "عروض لم يسعّرها أي مزوّد، وما إذا كان تواصلنا قد أحدث أثرًا أصلًا.",
+    "dem.caption": "عروض لم يسعّرها المزوّدون، حسب المنتج والقناة",
+    "dem.requests": "الطلبات",
+    "dem.unpriced": "بدون سعر",
+    "dem.rate": "نسبة عدم التسعير",
+    "dem.reasons": "لماذا رفض المزوّدون",
+    "dem.suppressed": "محجوب",
+    "dem.suppressedHint": "أقل من {n} طلبًا بلا إجابة. يُعرض العدد وتُحجب الأسباب.",
+    "dem.floor": "حد الإفصاح: {n}",
+    "dem.empty": "لا توجد طلبات عروض في هذه الفترة",
+    "dem.emptyBody": "يظهر الطلب غير المسعّر عندما يصل إلى المزوّدين ولا يسعّره أحد.",
+    "dem.incTitle": "هل أحدث تواصلنا أثرًا",
+    "dem.incLede": "يُقاس مقابل مجموعة محجوبة من الأشخاص أنفسهم، لا مقابل الشهر الماضي.",
+    "dem.verdict": "الحكم",
+    "dem.treated": "تم التواصل",
+    "dem.holdout": "حُجب عن التواصل",
+    "dem.lift": "الأثر المطلق",
+    "dem.relLift": "الأثر النسبي",
+    "dem.z": "درجة z",
+    "dem.needed": "المطلوب لكل مجموعة",
+    "dem.scope": "يشمل التواصل المملوك فقط: قد يكون إعلان وصل إلى شخص محجوب.",
+    "dem.v.lift_proven": "أثر مثبت",
+    "dem.v.lift_reversed": "أقل من المجموعة المحجوبة",
+    "dem.v.inconclusive": "لا فرق يمكن الجزم به",
+    "dem.v.underpowered": "العدد أقل من أن يُحكم",
+    "dem.v.no_holdout": "لا توجد مجموعة محجوبة",
+    "dem.v.no_demand": "لا طلب في هذه الفترة",
+    "dem.noHoldoutAction": "شغّل مجموعة محجوبة في إعدادات Signal قبل قراءة أي أثر.",
+    "dem.openCockpit": "افتح لوحة القيادة",
+    "dem.audience": "المحجوبون",
+    "dem.segTitle": "الأثر حسب سبب العميل المحتمل",
+    "dem.segLede": "السؤال المقاس نفسه، مقطّعًا حسب سبب اعتبار كل شخص عميلًا محتملًا — كل شريحة مقابل مجموعتها المحجوبة.",
+    "dem.segReason": "سبب العميل المحتمل",
+    "dem.segAlert": "قد يؤذي التواصل هذه الشريحة — أوقفوه وراجعوه قبل الإرسال التالي؛ لا شيء يتوقف تلقائيًا.",
+    "dem.segNeeds": "تحتاج {n} مؤهلًا إضافيًا في كل مجموعة قبل إصدار حكم.",
+    "dem.segCollecting": "جارٍ جمع البيانات",
+    "dem.segEmpty": "لا شرائح بعد",
+    "dem.segEmptyBody": "تظهر الشرائح عندما يبدأ التواصل بتسجيل من عولج ومن حُجب؛ ويبدأ القياس من أول إرسال.",
     "aud.lede": "قيمة كل جمهور مقابل تكلفة الوصول إليه.",
     "aud.caption": "القيمة والتكلفة ومعدل التحويل لكل جمهور",
     "aud.size": "الحجم",
@@ -2458,6 +2635,7 @@ const LABELS: Record<string, Record<string, string>> = {
     lp: "صفحة هبوط",
     email: "بريد إلكتروني",
     social: "منشور اجتماعي",
+    paid_social: "إعلان مدفوع على التواصل",
     video_script: "نص فيديو",
     image: "صورة",
     pending: "لم تُفحص بعد",

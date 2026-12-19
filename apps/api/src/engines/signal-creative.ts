@@ -5,6 +5,7 @@ import {
   emit,
   preflightCreative,
   sha256Hex,
+  verifyMaterialClaims,
   type Ctx,
   type ComplianceFinding,
   type ComplianceResult,
@@ -13,6 +14,7 @@ import {
 } from "@lyra/core";
 import { promptNouns, type Gateway, type PromptNouns } from "@lyra/model-gateway";
 import { disclosureScope } from "./compliance-disclosure.js";
+import { appendLicence, checkLicence, licenceLine, regulatorsForProductLine, REGULATORS, type ProductLineKey } from "@lyra/core";
 import { brandKitFor } from "./signal-brand-kit.js";
 
 // docs/modules/signal.md §2.1 + §8 acceptance: "Brief -> 20 compliant ar/en
@@ -31,7 +33,14 @@ import { brandKitFor } from "./signal-brand-kit.js";
 // copy prompt, just generateCreativeImage below. `kind` has no CHECK constraint
 // (schema/signal.ts's comment lists ad|lp|email|social|video_script for the
 // text pathway), so adding this needs no migration.
-export type CreativeKind = "ad" | "lp" | "email" | "social" | "video_script" | "image";
+export type CreativeKind =
+  | "ad"
+  | "lp"
+  | "email"
+  | "social"
+  | "paid_social"
+  | "video_script"
+  | "image";
 export type CreativeLocale = "en" | "ar";
 
 export interface CreativeBrief {
@@ -61,9 +70,44 @@ export { checkCompliance, type ComplianceFinding, type ComplianceResult };
  *  the same generator writes for a lender or a retailer without an edit. The
  *  prohibitions do not — they are compliance copy (docs/12) and hold whatever
  *  is being sold. */
-function systemPrompt(nouns: PromptNouns): string {
+/**
+ * What each kind is FOR. `kind` was previously stored and never used, so every channel got
+ * the same instruction and the organic `social` kind wrote like a friend's post — which the
+ * simulated panel rejected on authenticity in every run. A sponsored placement that pretends
+ * to be a personal recommendation is the defect, so `paid_social` is told it is an ad.
+ */
+function kindGuidance(kind: CreativeKind): string {
+  switch (kind) {
+    case "ad":
+      return "This is a paid display ad: a headline and one supporting line, direct and specific.";
+    case "lp":
+      return "This is a landing page: a headline, a subhead, and one sentence of body copy.";
+    case "email":
+      return "This is an email: a subject line, then one short paragraph.";
+    case "social":
+      return (
+        "This is an ORGANIC social post written by the brand in its own voice. It may not " +
+        "pretend to be a customer's personal recommendation, and it may not imply the writer " +
+        "is unaffiliated with the brand."
+      );
+    case "paid_social":
+      return (
+        "This is a SPONSORED social advert. Write it as clearly an advert — a direct offer " +
+        "and a call to action. Do not imitate a customer testimonial, an organic post, or a " +
+        "personal recommendation; a reader must not mistake it for one."
+      );
+    case "video_script":
+      return "This is a short video script: a hook line, then two or three spoken beats.";
+    case "image":
+      // Handled by generateCreativeImage; never reaches this prompt.
+      return "This kind carries no copy.";
+  }
+}
+
+function systemPrompt(nouns: PromptNouns, kind: CreativeKind): string {
   return (
-    `You write short marketing creative copy for a ${nouns.domain} brand. One variant per line, no ` +
+    `You write short marketing creative copy for a ${nouns.domain} brand. ${kindGuidance(kind)} ` +
+    "One variant per line, no " +
     "numbering, no surrounding quotes. Never claim a guarantee of cover or acceptance, and never " +
     "claim to be the cheapest or best against the whole market without a named source. Write " +
     "natively in the requested language — never a translation of a draft in another language."
@@ -75,6 +119,7 @@ export function buildPrompt(opts: {
   locale: CreativeLocale;
   count: number;
   nouns: PromptNouns;
+  kind: CreativeKind;
   context?: string[];
 }): {
   system: string;
@@ -85,7 +130,7 @@ export function buildPrompt(opts: {
   // angle, and a model reading top-down should have that before the subject.
   const context = opts.context?.length ? `${opts.context.join("\n")}\n\n` : "";
   return {
-    system: systemPrompt(opts.nouns),
+    system: systemPrompt(opts.nouns, opts.kind),
     user: `${context}Brief: ${opts.brief}\n\nWrite ${opts.count} distinct variants in ${language}, one per line.`
   };
 }
@@ -208,6 +253,7 @@ async function generateLocale(
       locale,
       count: n,
       nouns: promptNouns(ctx.policy.domainPack),
+      kind: brief.kind,
       ...(brief.context?.length ? { context: brief.context } : {})
     });
     const res = await gateway.complete(ctx, {
@@ -225,14 +271,88 @@ async function generateLocale(
     // SIG-013: appended after generation, deterministically — no prompt
     // changes, and nothing the model writes can drop or paraphrase it.
     const scope = await disclosureScope(ctx, brief.productLine ?? null, locale);
+
+    // **The licence lane.** The disclosure above is appended after generation so
+    // nothing a model writes can drop it — but a licence had no equivalent, and was
+    // therefore left to the model. That is how a health-authority registration
+    // (DHA BRK-00045) came to sit on a motor creative in a live campaign: nothing in
+    // the codebase knew which licence a product line needs, so nothing could object.
+    //
+    // `regulatorsForProductLine` states the scope and `licenceLine` refuses when the
+    // record cannot produce an honest line (no legal entity on file), so this lane is
+    // derived rather than trusted. `foreign` is every OTHER licence the platform knows,
+    // which is what turns a cross-scope reference into a hard block.
+    const allowedLicences = brief.productLine
+      ? regulatorsForProductLine(brief.productLine as ProductLineKey).map((r) => ({
+          regulatorKey: r.key,
+          licenceNumber: r.licenceNumber,
+          line: licenceLine(r, locale === "ar" ? "ar" : "en").text
+        }))
+      : [];
+    // Distinctive references only — never the bare number. `"20"` as a substring would
+    // match any creative containing those digits anywhere.
+    const foreignLicences = REGULATORS.filter(
+      (r) => !allowedLicences.some((a) => a.regulatorKey === r.key)
+    )
+      .filter((r) => r.licenceNumber)
+      .map((r) => ({
+        regulatorKey: r.key,
+        // The strongest match available without a legal entity: the regulator's own
+        // name next to the number, which is how any real creative would cite it.
+        reference: `${r.name.en}`
+      }));
     // The tenant's own house rules ride the same pre-flight as the built-ins
     // (docs/modules/signal.md §2.1). No kit configured is the empty kit, which
     // is exactly what every tenant ran on before this existed.
     const kit = await brandKitFor(ctx);
 
     for (const drafted of parseVariants(res.text)) {
-      const text = appendDisclosure(drafted, scope.disclosure);
-      const compliance = preflightCreative(text, scope, kit);
+      const withDisclosure = appendDisclosure(drafted, scope.disclosure);
+      const licence = checkLicence(withDisclosure, allowedLicences, foreignLicences);
+      const text = appendLicence(withDisclosure, licence.expected);
+      const compliance = preflightCreative(text, scope, kit, licence);
+
+      // **The fourth lane: groundedness.** The three lanes above ask whether the copy breaks a
+      // rule, whether the disclosure is present and whether the licence is the right one. None
+      // of them asks whether the *numbers* were ever true. A creative is public copy, so a
+      // premium, a discount or a saving the platform never quoted is a figure invented for the
+      // public — and it passes every existing lane, because inventing a number breaks no rule.
+      //
+      // Evidence is everything the model was entitled to know: the brief, the campaign context,
+      // the disclosure and the licence line. The last two matter especially, because they are
+      // appended *after* generation and carry numbers (`20`, `BRK-00045`) that never appear in
+      // the brief — without them every licensed creative would be blocked by its own compliance
+      // line.
+      //
+      // Ungrounded numbers are **blocked**, not flagged: the numbers that appear in an ad are
+      // prices, rates and percentages, which are the regulated claims. The cost is a false
+      // positive on "3 easy steps"; the alternative is letting a fabricated premium through to
+      // a reviewer who has no reason to doubt it.
+      // Only the figures a regulator would call a claim — a price, a percentage, an amount. A
+      // blanket numeric check would block "3 easy steps" and still miss nothing that matters.
+      const grounded = verifyMaterialClaims(text, [
+        brief.brief,
+        ...(brief.context ?? []),
+        scope.disclosure?.wording ?? "",
+        licence.expected ?? ""
+      ]);
+      const preflight: CreativePreflight = grounded.ok
+        ? compliance
+        : {
+            ...compliance,
+            // Flagged, not blocked: a human should see a draft that quotes a figure the brief
+            // never gave, and the flag stops it publishing until they do.
+            status: compliance.status === "blocked" ? "blocked" : "flagged",
+            lane: compliance.lane ?? "soft_flag",
+            findings: [
+              ...compliance.findings,
+              ...grounded.mismatches.map((n): ComplianceFinding => ({
+                rule: "ungrounded_figure",
+                excerpt: n,
+                note: "the creative states a figure the brief never gave; a price, a rate or a saving in published copy has to be one the platform can cite"
+              }))
+            ]
+          };
       const id = newId("crv", ctx.now);
 
       await ctx.db.insert(schema.signalCreatives).values({
@@ -248,8 +368,8 @@ async function generateLocale(
         // key the day something writes bytes to R2 for real.
         contentRef: text,
         variantGroup: brief.variantGroup ?? null,
-        complianceStatus: compliance.status,
-        complianceNotesJson: complianceNotes(ctx.now, compliance),
+        complianceStatus: preflight.status,
+        complianceNotesJson: complianceNotes(ctx.now, preflight),
         performanceJson: null,
         generatedBy: "ai",
         aiAuditId: res.auditId,
@@ -259,12 +379,12 @@ async function generateLocale(
 
       // docs/30 SIGNAL 4: a flagged draft waits for a human reviewer; the
       // bus is how that reviewer's queue hears of it.
-      if (compliance.status === "flagged") {
+      if (preflight.status === "flagged") {
         await emit(ctx, {
           module: "signal",
           type: "signal.creative.flagged",
           subject: id,
-          data: { creativeId: id, campaignId: brief.campaignId ?? null, rules: compliance.findings.map((f) => f.rule) }
+          data: { creativeId: id, campaignId: brief.campaignId ?? null, rules: preflight.findings.map((f) => f.rule) }
         });
       }
 
@@ -272,9 +392,9 @@ async function generateLocale(
         id,
         locale,
         text,
-        complianceStatus: compliance.status,
-        complianceFindings: compliance.findings,
-        disclosure: compliance.disclosure,
+        complianceStatus: preflight.status,
+        complianceFindings: preflight.findings,
+        disclosure: preflight.disclosure,
         aiAuditId: res.auditId
       });
     }

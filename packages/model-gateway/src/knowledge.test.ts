@@ -20,7 +20,7 @@ describe("the knowledge pack", () => {
         expect(fact.source, fact.key).toBeTruthy();
         expect(fact.asOf, fact.key).toMatch(/^\d{4}-\d{2}-\d{2}$/);
         expect(fact.statement.length, fact.key).toBeGreaterThan(20);
-        expect(fact.key, fact.key).toMatch(/^(market|product|money|compliance|method|metric)\./);
+        expect(fact.key, fact.key).toMatch(/^(market|product|money|compliance|method|metric|shock)\./);
       }
     }
   });

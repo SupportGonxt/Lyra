@@ -95,6 +95,7 @@ export const en = {
   "nav.orbit": "Conversations",
   "nav.signal/cockpit": "Cockpit",
   "nav.signal/studio": "Studio",
+  "nav.signal/demand": "Demand",
   "nav.signal/audience-value": "Audiences",
   "nav.signal/answer-engines": "AEO",
   "nav.signal/experiments": "Experiments",
@@ -307,6 +308,7 @@ export const en = {
   "common.savedView.none": "All",
   "common.of": "{count} in total",
   "common.deleteConfirm": "Delete this record? It is retained for audit and can be restored by an administrator.",
+  "common.deleteConfirmHard": "Delete this record? It is deleted permanently and cannot be undone.",
   // The ask in front of a consequential action (components/confirm.tsx).
   "common.confirmTitle": "Confirm this action",
   "common.confirmGo": "Continue",

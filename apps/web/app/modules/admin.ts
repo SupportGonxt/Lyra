@@ -711,6 +711,7 @@ export const admin: WorkspaceSpec = {
     {
       key: "users",
       api: "/v1/core/users",
+      softDelete: true,
       read: "core:users:read",
       create: "core:users:create",
       update: "core:users:update",
@@ -847,6 +848,7 @@ export const admin: WorkspaceSpec = {
     {
       key: "customers",
       api: "/v1/core/customers",
+      softDelete: true,
       read: "core:customers:read",
       create: "core:customers:create",
       update: "core:customers:update",
@@ -1030,6 +1032,7 @@ export const admin: WorkspaceSpec = {
     {
       key: "files",
       api: "/v1/core/files",
+      softDelete: true,
       read: "core:files:read",
       remove: "core:files:delete",
       search: true,
@@ -1352,6 +1355,7 @@ export const admin: WorkspaceSpec = {
     {
       key: "message-templates",
       api: "/v1/core/message-templates",
+      softDelete: true,
       read: "core:templates:read",
       create: "core:templates:write",
       update: "core:templates:write",

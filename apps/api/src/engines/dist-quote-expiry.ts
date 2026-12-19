@@ -11,7 +11,12 @@ const LIVE = ["open", "fanned_out", "complete"];
  */
 export async function expireQuoteRequests(ctx: Ctx): Promise<number> {
   const due = await ctx.db
-    .select({ id: schema.distQuoteRequests.id, customerId: schema.distQuoteRequests.customerId, productId: schema.distQuoteRequests.productId })
+    .select({
+      id: schema.distQuoteRequests.id,
+      customerId: schema.distQuoteRequests.customerId,
+      productId: schema.distQuoteRequests.productId,
+      bestPremiumMinor: schema.distQuoteRequests.bestPremiumMinor
+    })
     .from(schema.distQuoteRequests)
     .where(
       and(
@@ -30,7 +35,10 @@ export async function expireQuoteRequests(ctx: Ctx): Promise<number> {
       module: "dist",
       type: "dist.quote.expired",
       subject: r.id,
-      data: { quoteRequestId: r.id, customerId: r.customerId, productId: r.productId }
+      // bestPremiumMinor rides the event so SIGNAL can size the lapsed need
+      // from the fact, not from DIST's tables (CLAUDE.md rule 6, ADR-0130);
+      // null is a shop the panel never priced.
+      data: { quoteRequestId: r.id, customerId: r.customerId, productId: r.productId, bestPremiumMinor: r.bestPremiumMinor ?? null }
     });
   }
   return due.length;

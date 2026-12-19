@@ -348,3 +348,54 @@ describe("generateCreatives", () => {
     expect(arUser).toContain("Arabic");
   });
 });
+
+// A creative is public copy, so its numbers are the regulated part. The three existing lanes —
+// banned claims, disclosure, licence — all passed a creative that invented a discount, because
+// inventing a number breaks no rule. This is the fourth lane.
+describe("generateCreatives: material figures", () => {
+  it("flags a discount the brief never gave, and says which figure", async () => {
+    const batch = "Save 40% on your motor cover this month.";
+    const { gw } = stubbedGateway([batch]);
+
+    const result = await generateCreatives(ctx, gw, {
+      kind: "ad",
+      brief: "Motor renewal nudge for existing customers.",
+      locales: ["en"],
+      count: 1
+    });
+
+    // Persisted, not dropped: a human sees the draft and why it cannot publish.
+    expect(result.variants).toHaveLength(1);
+    expect(result.variants[0]!.complianceStatus).toBe("flagged");
+    const finding = result.variants[0]!.complianceFindings.find((f) => f.rule === "ungrounded_figure")!;
+    expect(finding).toBeDefined();
+    expect(finding.excerpt).toBe("40%");
+  });
+
+  it("passes the same claim when the brief is where it came from", async () => {
+    const { gw } = stubbedGateway(["Save 40% on your motor cover this month."]);
+
+    const result = await generateCreatives(ctx, gw, {
+      kind: "ad",
+      brief: "Motor renewal nudge: save 40% when you renew before the end of the month.",
+      locales: ["en"],
+      count: 1
+    });
+
+    expect(result.variants[0]!.complianceStatus).toBe("passed");
+    expect(result.variants[0]!.complianceFindings.some((f) => f.rule === "ungrounded_figure")).toBe(false);
+  });
+
+  it("leaves copy with no claim alone: a step count is not a price", async () => {
+    const { gw } = stubbedGateway(["Three easy steps to cover, quote in minutes."]);
+
+    const result = await generateCreatives(ctx, gw, {
+      kind: "ad",
+      brief: "Motor renewal nudge.",
+      locales: ["en"],
+      count: 1
+    });
+
+    expect(result.variants[0]!.complianceStatus).toBe("passed");
+  });
+});

@@ -428,7 +428,7 @@ render as "Bound", "Expired" and, embarrassingly, **"Ntu"**.
 | Loading | Nothing screen-local. Navigation is server-side; the browser shows its own progress. There is no skeleton and no spinner on any **generated** AXIS screen — the 400 ms skeleton described in §2.b belongs to the AXIS shell and never appears here. Buttons show `aria-busy` while a form posts. |
 | Empty (no filters) | `EmptyState` inside the table body — title `"Nothing here yet"`, body `"No records match this view. Clear the filters, or create the first one."` |
 | Empty (filtered) | title `"Nothing here yet"`, body `"No records match these filters."` |
-| Empty (deleted view) | title `"Deleted records"`, body `"Nothing has been deleted here."` |
+| Empty (deleted view — **Cases only**) | title `"Deleted records"`, body `"Nothing has been deleted here."` |
 | API rejected a write | `Problem`: `role="alert"`, `rounded-md border border-danger/40 bg-danger/10 p-3`, one line of `problem.detail ?? problem.title`, plus `"Reference {id}"` in mono when the API returned a request id |
 | A write needs approval — **record screen** | Not a failure and not red. A warning-toned `role="status"` box: title **"Waiting on an approval"**, body **"This needs sign-off under {policy} before it can go through."**, then a link **"Open the approval queue"** to `/approvals`. |
 | A write needs approval — **list screen (create panel)** | The same 403 renders through `Problem` instead, so it appears as a red band containing the bare policy key (`axis.bind`). The create panel re-opens with the input intact. This inconsistency is live today (§7.3). |
@@ -436,7 +436,7 @@ render as "Bound", "Expired" and, embarrassingly, **"Ntu"**.
 | Permission denied — whole workspace | Route error boundary: `"This did not load"` / `"Your roles do not include access to this area."` plus `"Reference {id}"` and `"Try again"` |
 | Session expired | Redirect to `/login?next=…`; the login page says `"Your session has ended. Sign in to continue."` |
 | Not found | `"There is nothing at this address."` |
-| Deleted view banner | `role="status"`, warning band: `"You are looking at deleted records. They stay out of the live list until you restore them."` + link `"Back to live records"` |
+| Deleted view banner — **Cases only** | `role="status"`, warning band: `"You are looking at deleted records. They stay out of the live list until you restore them."` + link `"Back to live records"` |
 
 ### 3.4 Pagination
 
@@ -461,7 +461,9 @@ searchable on `policyNo`, but the Policies tab does not declare the box, so nobo
 type into it.)
 
 There is a second `Select` beside the filters — **live records** versus **deleted
-records** — shown only on tabs where the actor holds the remove permission.
+records** — shown only on tabs that soft-delete *and* where the actor holds the
+remove permission; in AXIS that is **Cases** alone. Tasks, SOPs, ops policies and
+authorisations delete permanently: no select, no deleted view, no restore.
 
 ### 3.6 Create and delete
 
@@ -473,12 +475,16 @@ The form is a
 `sm:grid-cols-2` grid of `Field`s; submit is a **primary** button reading
 `"Create"`. There is no cancel — closing the `<details>` is the cancel.
 
-Delete is a soft delete. On the record page only, a `danger sm` button reading
-`"Delete"` sits below a top border, and fires a native `confirm()` with the text:
-`"Delete this record? It is retained for audit and can be restored by an
-administrator."` Restore is available only from the list, only in the deleted view,
-only to an actor holding the same `remove` permission, as a trailing `Actions` column
-with a `secondary sm` `"Restore"` button.
+Delete lives on the record page only: a `danger sm` button reading `"Delete"`
+sits below a top border and fires a native `confirm()`. The confirm tells the
+truth about the tab. **Cases** soft-deletes — `"Delete this record? It is
+retained for audit and can be restored by an administrator."` — and restore is
+available only there, only from the list, only in the deleted view, only to an
+actor holding the same `remove` permission, as a trailing `Actions` column with
+a `secondary sm` `"Restore"` button. The four other deletable tabs (Tasks, SOPs,
+ops policies, authorisations) delete permanently: their confirm reads `"Delete
+this record? It is deleted permanently and cannot be undone."` and no restore
+route exists.
 
 ### 3.7 Form validation (all AXIS forms)
 
@@ -1024,7 +1030,7 @@ key, never a sentence, so the record heading reads
   `platform.admin`.
 - Create / update / **remove** all gate on the single permission `axis:tasks:write` —
   `axis.agent`, `axis.lead`, `axis.admin`. This is the one AXIS tab where a plain agent
-  can delete and restore rows.
+  can delete rows — and the delete is permanent (hard delete; no restore).
 
 #### Purpose
 
@@ -1084,7 +1090,7 @@ a 6-row monospace textarea. There is no checkbox list anywhere.
 
 #### States
 
-Per §3.3. Deleted view available to all task writers.
+Per §3.3. Tasks hard-delete: no deleted view, no restore.
 
 #### AI surfaces
 
@@ -1597,7 +1603,7 @@ and read as raw JSON in a 6-row monospace textarea.
 
 #### States
 
-Per §3.3. Deleted view for `axis:sops:write` holders.
+Per §3.3. SOPs hard-delete: no deleted view, no restore.
 
 #### AI surfaces
 

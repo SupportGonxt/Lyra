@@ -120,7 +120,9 @@ export {
   audienceMembers as signalAudienceMembers,
   creativePublishes as signalCreativePublishes,
   aeoCitations as signalAeoCitations,
-  brandKits as signalBrandKits
+  brandKits as signalBrandKits,
+  holdoutAssignments as signalHoldoutAssignments,
+  customerHoldings as signalCustomerHoldings
 } from "./schema/signal.js";
 
 export {

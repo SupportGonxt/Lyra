@@ -1807,3 +1807,283 @@ describe("J-CO1 a regulator asks", () => {
   });
 });
 
+
+/* ------------------------------------------------------------------ J-C6 */
+//
+// The lending lifecycle. The client sells four lending lines beside seven insurance
+// ones, and the temptation is to model all eleven the same way: quote, bind, policy.
+// A loan is never bound. It is decided and disbursed, its artefact is a facility, and
+// it places no risk on the broker. This journey pins that difference, because a
+// platform that offers "bind" on a credit card has invented a process the client does
+// not run and cannot legally run.
+describe("J-C6 a lending line is decided, not bound", () => {
+  it("every lending line is on the lending lifecycle, never the policy one", async () => {
+    const { lifecycleFor, PRODUCT_LINES } = await import("@lyra/core");
+    const lending = Object.entries(PRODUCT_LINES)
+      .filter(([, def]) => def.lifecycle === "lending_application")
+      .map(([line]) => line);
+    expect(lending.length).toBe(4);
+    for (const line of lending) {
+      const lc = lifecycleFor(line);
+      expect(lc?.artefact).toBe("facility");
+      expect(lc?.placesRisk).toBe(false);
+      expect(lc?.stages).not.toContain("bind");
+    }
+  });
+
+  it("the seven insurance lines do bind, so the split is real rather than cosmetic", async () => {
+    const { lifecycleFor, PRODUCT_LINES } = await import("@lyra/core");
+    const insurance = Object.entries(PRODUCT_LINES)
+      .filter(([, def]) => def.lifecycle === "insurance_policy")
+      .map(([line]) => line);
+    expect(insurance.length).toBe(7);
+    for (const line of insurance) {
+      expect(lifecycleFor(line)?.stages).toContain("bind");
+      expect(lifecycleFor(line)?.placesRisk).toBe(true);
+    }
+  });
+
+  it("no lending line has a regulator on file, so no licence line can be rendered", async () => {
+    const { regulatorsForProductLine, licenceLine, PRODUCT_LINES } = await import("@lyra/core");
+    const lending = Object.entries(PRODUCT_LINES)
+      .filter(([, def]) => def.lifecycle === "lending_application")
+      .map(([line]) => line);
+    for (const line of lending) {
+      // Advertising a credit card is a regulated activity with no licence behind it
+      // here, which is why these four lines cannot be advertised at all.
+      expect(regulatorsForProductLine(line)).toEqual([]);
+    }
+    // And even given a regulator, the line refuses while no legal entity is on file.
+    const { REGULATORS } = await import("@lyra/core");
+    const anyRegulator = REGULATORS[0]!;
+    const line = licenceLine(anyRegulator);
+    // The contract is text:null with a reason, not an `ok` flag.
+    expect(line.text).toBeNull();
+    expect(line.reason).toContain("not on file");
+  });
+
+  it("a lending product is sellable in the book but reaches no bank, and invents no price", async () => {
+    // Seeded now (it was absent entirely), so the line is walkable. What it must NOT do is
+    // return a price: no banking panel is integrated, and a fabricated loan quote is the
+    // most expensive wrong number this platform could print.
+    const loanProductId = products["personal_loans"];
+    expect(loanProductId, "personal_loans should be seeded").toBeTruthy();
+    const res = await call("axis.agent", "POST", "/v1/dist/quote-requests/shop", {
+      productId: loanProductId,
+      channelId: seeded.channels.web,
+      customerId,
+      consentId,
+      inputs: { amountMinor: 5_000_000, termMonths: 36 },
+      currency: "AED"
+    });
+    // Observed behaviour, pinned: a clean 409 that names the cause. Not a 500, and not a
+    // 201 carrying an empty or estimated quote.
+    expect(res.status).toBe(409);
+    expect(res.body.detail).toContain("no active offerings on the panel for this product");
+  });
+
+  it("an insurance line with the same missing entity refuses identically", async () => {
+    const { REGULATORS, licenceLine, regulatorsForProductLine } = await import("@lyra/core");
+    // The refusal is about the missing legal person, not about the product line:
+    // the same regulator that will not render for a loan will not render for motor
+    // either until entityName is supplied.
+    expect(regulatorsForProductLine("car_insurance").length).toBeGreaterThan(0);
+    const line = licenceLine(REGULATORS[0]!);
+    expect(line.text).toBeNull();
+    // The refusal names what is absent, so it can be fixed rather than guessed at.
+    expect(line.missing).toContain("entityName");
+  });
+});
+
+/* ------------------------------------------------------------------ J-C7 */
+//
+// Arabic. CLAUDE.md rule 7 says ar/en from day one, natively rather than translated,
+// and the journey file had a single `locale: "ar"` in it — inside a message-template
+// test, nowhere near a customer path. These pin the Arabic surfaces a buyer touches.
+describe("J-C7 the acquisition path in Arabic", () => {
+  it("renders the licence line in Arabic, not a transliteration", async () => {
+    const { REGULATORS, licenceLine } = await import("@lyra/core");
+    const regulator = REGULATORS[0]! as never;
+    const withEntity = { ...(regulator as object), entityName: "شركة الاختبار", registerRef: "20" } as never;
+    const en = licenceLine(withEntity, "en");
+    const ar = licenceLine(withEntity, "ar");
+    // Whatever the record supports, it supports in both languages or in neither: the
+    // Arabic path may not silently fall back to the English line.
+    expect(ar.text === null).toBe(en.text === null);
+    if (ar.text !== null) {
+      expect(ar.text).not.toMatch(/regulated by/);
+    }
+  });
+
+  it("carries the coverage table in Arabic with native headings", async () => {
+    const { coverageTable } = await import("@lyra/core");
+    const r = coverageTable({
+      productLine: "car_insurance",
+      locale: "ar",
+      rows: [
+        { label: "الأضرار الذاتية", included: true, source: "الوثيقة بند 4.1" },
+        { label: "القيادة خارج الدولة", included: false, source: "الحد الإقليمي بند 9.2" }
+      ]
+    });
+    expect(r.ok).toBe(true);
+    expect(r.rendered!.text).toContain("ما تشمله الوثيقة");
+    expect(r.rendered!.text).toContain("ما لا تشمله الوثيقة");
+    // No Latin heading leaked into the Arabic render.
+    expect(r.rendered!.text).not.toContain("What is covered");
+  });
+
+  it("refuses an Arabic coverage row with no source, exactly as it does in English", async () => {
+    const { coverageTable } = await import("@lyra/core");
+    const r = coverageTable({
+      productLine: "car_insurance",
+      locale: "ar",
+      rows: [{ label: "سيارة بديلة", included: true, source: "" }]
+    });
+    expect(r.ok).toBe(false);
+    expect(r.unsourced).toEqual(["سيارة بديلة"]);
+  });
+});
+
+/* ------------------------------------------------------------------ J-C8 */
+//
+// "All eleven product lines" is a countable claim, and it was nine: the seeded
+// catalogue had no pet_insurance and no group_health_insurance, and before that no
+// lending line at all. A coverage claim that nothing counts drifts, the same way
+// "seven of eleven usable today" once drifted to "twelve and five" in two documents.
+describe("J-C8 the book covers every line the client sells", () => {
+  it("has a product for all eleven PRODUCT_LINES keys", async () => {
+    const { PRODUCT_LINES, canonicalProductLine } = await import("@lyra/core");
+    const rows = await database.select({ line: schema.products.line }).from(schema.products);
+    const present = new Set(rows.map((r) => canonicalProductLine(r.line) ?? r.line));
+    const missing = Object.keys(PRODUCT_LINES).filter((line) => !present.has(line));
+    expect(missing, `lines with no product in the book: ${missing.join(", ")}`).toEqual([]);
+    expect(Object.keys(PRODUCT_LINES).length).toBe(11);
+  });
+
+  it("routes each line to the regulator that actually covers it, or to none", async () => {
+    const { regulatorsForProductLine, lifecycleFor, PRODUCT_LINES } = await import("@lyra/core");
+    for (const line of Object.keys(PRODUCT_LINES)) {
+      const regulators = regulatorsForProductLine(line);
+      const lending = lifecycleFor(line)?.key === "lending_application";
+      if (lending) {
+        // Four banking lines: no regulator on file, so no licence can be rendered.
+        expect(regulators, line).toEqual([]);
+      } else {
+        expect(regulators.length, line).toBeGreaterThan(0);
+      }
+    }
+  });
+});
+
+/* ------------------------------------------------------------------ J-M5 */
+
+describe("J-M5 demand direction and segment value", () => {
+  it("reports where demand is heading, as a direction and not a forecast", async () => {
+    const body = ok(await call("signal.lead", "GET", "/v1/signal/demand/forward?periods=6"), 200);
+    expect(Array.isArray(body.signals)).toBe(true);
+    expect(Array.isArray(body.window)).toBe(true);
+    // The engine refuses to project; the route must not add a projection on top of it.
+    expect(JSON.stringify(body)).not.toMatch(/forecast|projection/i);
+  });
+
+  it("ranks segments by expected value, and admits when it has no cost to rank with", async () => {
+    const body = ok(await call("signal.lead", "GET", "/v1/signal/segments/value?days=90"), 200);
+    expect(Array.isArray(body.segments)).toBe(true);
+    expect(typeof body.evRanked).toBe("boolean");
+    // No CAC configured means no EV ranking — not a ranking that assumes zero cost, which would
+    // hand the answer to whichever segment looks free.
+    if (!body.evRanked) {
+      for (const s of body.segments as { evPerRequestMinor: unknown; incomplete: string[] }[]) {
+        expect(s.evPerRequestMinor).toBeNull();
+        expect(s.incomplete).toContain("no_cac");
+      }
+    }
+  });
+});
+
+/* ------------------------------------------------------------------ J-M6 */
+
+describe("J-M6 the gates fire on the surfaces that claim things", () => {
+  it("refuses a coverage table whose claim has no clause behind it", async () => {
+    // The acceptance test for intelligence: name the evidence, name the check, show the check
+    // firing on a wrong answer. A coverage value is a claim about what a policy pays for, so a
+    // row with no source must not reach a customer — and the refusal names the row.
+    const res = await call("signal.lead", "POST", "/v1/signal/creatives/coverage-table", {
+      productLine: "motor",
+      rows: [
+        { label: "Own damage", included: true, source: "Policy wording 2026 §3.2" },
+        { label: "GCC cover", included: true, source: "" }
+      ]
+    });
+    expect(res.status).toBe(422);
+    expect(JSON.stringify(res.body)).toContain("GCC cover");
+  });
+
+  it("renders the same table once every row has a source, exclusions included", async () => {
+    const body = ok(
+      await call("signal.lead", "POST", "/v1/signal/creatives/coverage-table", {
+        productLine: "motor",
+        rows: [
+          { label: "Own damage", included: true, source: "Policy wording 2026 §3.2" },
+          { label: "Agency repair", included: false, source: "Policy wording 2026 §4.1" }
+        ]
+      }),
+      200
+    );
+    expect(body.ok).toBe(true);
+    // An exclusion is listed as prominently as an inclusion; a table of only what is covered is
+    // a half-truth even when every row is true.
+    expect(body.rendered.text).toContain("What is not covered");
+    expect(body.rendered.text).toContain("Agency repair");
+    expect(body.rendered.excluded).toHaveLength(1);
+  });
+
+  it("renders Arabic natively rather than translating English headings", async () => {
+    const body = ok(
+      await call("signal.lead", "POST", "/v1/signal/creatives/coverage-table", {
+        productLine: "motor",
+        locale: "ar",
+        rows: [{ label: "السيارة البديلة", included: true, source: "وثيقة التأمين 2026 §3" }]
+      }),
+      200
+    );
+    expect(body.rendered.text).toContain("ما تشمله الوثيقة");
+    expect(body.rendered.text).not.toContain("What is covered");
+  });
+
+  it("cannot claim a lift for a tenant that never configured a holdout", async () => {
+    // The study is off unless a tenant switches it on, so the readout must report the absence of
+    // a control group rather than a number computed against nobody.
+    const body = ok(await call("signal.lead", "GET", "/v1/signal/incrementality/readout?days=90"), 200);
+    // No demand in the window and no holdout are different reasons and the same answer: a lift
+    // cannot be stated. Which one it is depends on the seed, not on the caller.
+    expect(["no_demand", "no_holdout"]).toContain(body.verdict);
+    expect(body.absoluteLiftPct).toBeNull();
+    expect(body.relativeLiftPct).toBeNull();
+    // What it did measure, it says: owned outreach, not the whole marketing mix.
+    expect(body.scope).toBe("owned_outreach");
+  });
+
+  it("withholds latent-demand reasons under the floor instead of dropping the cell", async () => {
+    // The floor applies to the unpriced count — the sensitive number — not to total traffic,
+    // which is the tenant's own and carries no personal data. A thin cell still appears, saying
+    // it is suppressed: omitting it would erase a real gap, and showing its reasons on four
+    // requests would describe people.
+    const body = ok(await call("signal.lead", "GET", "/v1/signal/demand/latent?days=365"), 200);
+    expect(Array.isArray(body.cells)).toBe(true);
+    expect(body.floor).toBeGreaterThanOrEqual(20);
+    type Cell = { requests: number; unpriced: number; reasons: unknown[]; suppressed: boolean };
+    for (const cell of body.cells as Cell[]) {
+      // A cell listed at 0% unpriced would say "nothing to see" and pad the view.
+      expect(cell.unpriced).toBeGreaterThan(0);
+      if (cell.suppressed) {
+        expect(cell.unpriced).toBeLessThan(body.floor);
+        expect(cell.reasons).toHaveLength(0);
+        // The count survives the suppression; only the reasons go.
+        expect(cell.requests).toBeGreaterThanOrEqual(cell.unpriced);
+      } else {
+        expect(cell.unpriced).toBeGreaterThanOrEqual(body.floor);
+      }
+    }
+  });
+});

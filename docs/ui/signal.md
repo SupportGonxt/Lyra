@@ -2171,20 +2171,13 @@ Marketing
 | 5 | Last verified (`freshness`) | datetime | start | no | — |
 | 6 | Updated (`updatedAt`) | datetime | start | **yes** | — |
 
-**Filters.** Status (All / Draft / Published / Stale / Retired) **and** the
-deleted-records select, which appears because `canRestore` is true whenever the
-actor holds `tab.remove`:
-
-```
-[ Records shown: Live records ▾ ]     options: "Live records" | "Deleted records"
-```
-
-**This select is broken.** `signal_aeo_pages` has **no `deletedAt` column**, so
-`crud.ts` throws `badRequest("signal/aeo-pages has no soft delete")` on
-`?deleted=1`. Selecting "Deleted records" and pressing Apply produces the
-full-page error boundary: **"This did not load" / "The page could not be built.
-Nothing was saved, and you can try again."** The `canRestore` heuristic infers
-soft-deletability from the `remove` permission, which is wrong for this table.
+**Filters.** Status only (All / Draft / Published / Stale / Retired). There is
+no deleted-records select: `signal_aeo_pages` has **no `deletedAt` column**, the
+tab carries no `softDelete` flag in its spec, and the shared list screen offers
+the select only for flagged tabs. (It once inferred soft-deletability from the
+`remove` permission and offered the select here, where every Apply ended in the
+full-page error boundary — `crud.ts` answers `?deleted=1` on a table with no
+soft delete with `badRequest("signal/aeo-pages has no soft delete")`.)
 
 **Forms — create.**
 
@@ -2204,14 +2197,14 @@ in the module (content written to be cited by answer engines, with a machine
 citation check).
 
 **Actions and consequences.** Create, update and **delete**. The delete button
-sits on the record page and is confirmed with `common.deleteConfirm`:
+sits on the record page and is confirmed with `common.deleteConfirmHard` — the
+copy this table earns by hard-deleting:
 
-> "Delete this record? It is retained for audit and can be restored by an
-> administrator."
+> "Delete this record? It is deleted permanently and cannot be undone."
 
-**That sentence is false here.** With no `deletedAt` column, `crud.ts` executes
-a real `DELETE`. The row is gone permanently, and the copy promised otherwise.
-This is the most serious correctness bug in the SIGNAL UI.
+(It once promised audit retention and restoration while `crud.ts` executed a
+real `DELETE` — the most serious correctness bug in the SIGNAL UI. Fixed: the
+record screen picks the confirm by the tab's `softDelete` flag.)
 
 **Mobile.** Web only.
 
@@ -2707,8 +2700,10 @@ can only reach the generic ones.
    exists at `/signal/cockpit`; the module's front door does not go there, and
    the nine links that would take you are 12px grey text under the tab strip
    (§7).
-6. **`/signal/aeo-pages` delete is permanent while the confirm text promises
-   restoration**, and the "Deleted records" filter it offers always errors.
+6. **Fixed:** `/signal/aeo-pages` delete is permanent and now says so — the
+   confirm carries the hard-delete copy, and the "Deleted records" filter that
+   always errored is no longer offered (the list screen gates on the spec's
+   `softDelete` flag).
 7. **Money is invisible where money is decided — on the generic screens.**
    Campaigns show no budget, no spend to date, no cap; budget moves show refs
    instead of names; Spend has no totals. The cockpit, budget and analytics

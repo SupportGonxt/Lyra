@@ -89,7 +89,9 @@ export async function sweepRenewals(ctx: Ctx, wf?: Workflow<RenewalWorkflowParam
       id: schema.axisPolicies.id,
       customerId: schema.axisPolicies.customerId,
       endAt: schema.axisPolicies.endAt,
-      startAt: schema.axisPolicies.startAt
+      startAt: schema.axisPolicies.startAt,
+      premiumMinor: schema.axisPolicies.premiumMinor,
+      productId: schema.axisPolicies.productId
     })
     .from(schema.axisPolicies)
     .where(
@@ -181,6 +183,11 @@ export async function sweepRenewals(ctx: Ctx, wf?: Workflow<RenewalWorkflowParam
   });
 
   await ctx.db.insert(schema.orbitRenewals).values(rows as never);
+  // The renewal row has no premium column; the policy's own premium is what
+  // sizes the need, and it rides the event so SIGNAL never reads AXIS
+  // (CLAUDE.md rule 6, ADR-0130).
+  const premiumByPolicy = new Map(pending.map((p) => [p.id, p.premiumMinor]));
+  const productByPolicy = new Map(pending.map((p) => [p.id, p.productId]));
   // docs/04 §7 `orbit.renewal.due`: the fact that a renewal was raised. Journeys
   // (orbit-journeys.ts, which enrol `data.customerId`) and webhook subscribers
   // hear of it here or nowhere — the sweep is the only writer of these rows.
@@ -195,7 +202,11 @@ export async function sweepRenewals(ctx: Ctx, wf?: Workflow<RenewalWorkflowParam
         expiryAt: row.expiryAt,
         strategy: row.strategy,
         // SIGNAL's churn-risk prospects (ADR-0091) hear the score here.
-        churnScore: row.churnScore
+        churnScore: row.churnScore,
+        premiumMinor: premiumByPolicy.get(row.policyRef) ?? null,
+        // E4b (ADR-0131 §3.3): the product rides too, so SIGNAL can resolve the
+        // line and tell whitespace from an already-held line. Additive; N-1 safe.
+        productId: productByPolicy.get(row.policyRef) ?? null
       }
     });
   }

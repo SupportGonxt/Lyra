@@ -93,6 +93,7 @@ export const ar: Messages = {
   "nav.orbit": "المحادثات",
   "nav.signal/cockpit": "مركز القيادة",
   "nav.signal/studio": "الاستوديو",
+  "nav.signal/demand": "الطلب",
   "nav.signal/audience-value": "الجمهور",
   "nav.signal/answer-engines": "محركات الإجابة",
   "nav.signal/experiments": "التجارب",
@@ -295,6 +296,7 @@ export const ar: Messages = {
   "common.savedView.none": "الكل",
   "common.of": "{count} إجمالًا",
   "common.deleteConfirm": "هل تريد حذف هذا السجل؟ يُحتفظ به للتدقيق ويمكن للمسؤول استعادته.",
+  "common.deleteConfirmHard": "هل تريد حذف هذا السجل؟ يُحذف نهائيًا ولا يمكن التراجع عنه.",
   "common.confirmTitle": "تأكيد هذا الإجراء",
   "common.confirmGo": "متابعة",
   // Same wording detail-kit.tsx uses, so a gated refusal reads identically on

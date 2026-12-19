@@ -802,7 +802,6 @@ export const ledger: WorkspaceSpec = {
       // No create form: a transaction is opened by `POST /v1/ledger/txn/:type`
       // with an idempotency key and a state machine (CLAUDE.md §12), never typed
       // into a table row. The permission stays so the bespoke screen can gate on it.
-      create: "ledger:txns:create",
       // The generic record screen shows the row; the money screen shows the
       // journal lines, the balance check, the approvals and what may happen next.
       recordLink: { href: "/ledger/transactions/{id}", labelKey: "link.txn-detail" },
@@ -969,7 +968,6 @@ export const ledger: WorkspaceSpec = {
       key: "periods",
       api: "/v1/ledger/periods",
       read: "ledger:periods:read",
-      update: "ledger:periods:close",
       sort: "code",
       order: "desc",
       filters: [{ name: "state", options: ["open", "soft_closed", "hard_closed"] }],
@@ -983,11 +981,6 @@ export const ledger: WorkspaceSpec = {
       ],
       // Closing is consequential: the API routes the state change through
       // `ledger.period_close` (resources.ts) before it takes effect.
-      editable: [
-        { name: "state", type: "select", options: ["open", "soft_closed", "hard_closed"] },
-        { name: "checklistJson", type: "json" },
-        { name: "closePackFileId", type: "text" }
-      ]
     },
     {
       key: "recon-runs",
@@ -1182,7 +1175,6 @@ export const ledger: WorkspaceSpec = {
       read: "ledger:payments:read",
       // No create form: a payment is captured by its transaction type, with the
       // idempotency key the PSP callback replays against.
-      create: "ledger:payments:create",
       filters: [
         { name: "direction", options: ["in", "out"] },
         {
@@ -1365,8 +1357,6 @@ export const ledger: WorkspaceSpec = {
       // No create or edit form: a settlement run is raised by the module with an
       // approval on the net amount (`dist.settlement_run`), and paying one is a
       // transaction, not a field.
-      create: "dist:commissions:settle",
-      update: "dist:commissions:settle",
       filters: [
         { name: "state", options: ["draft", "approved", "paid", "disputed"] },
         {

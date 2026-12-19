@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { extractNumbers, normalizeDigits, verifyGroundedClaims, verifyGroundedness } from "./narrator-verify.js";
+import { extractNumbers, materialFigures, normalizeDigits, verifyGroundedClaims, verifyGroundedness, requireGrounded, verifyMaterialClaims } from "./narrator-verify.js";
 
 describe("verifyGroundedness", () => {
   it("passes text whose numbers all trace back to the context", () => {
@@ -111,5 +111,139 @@ describe("verifyGroundedClaims", () => {
       facts: [{ value: "1200", source: "GL" }]
     });
     expect(r.ok).toBe(true);
+  });
+});
+
+/* ------------------------------------------- requireGrounded (Aletheia integration) */
+//
+// Aletheia is wired into 3 of 18 AI engines. Adding the other fifteen is only safe if
+// wiring one WITHOUT its evidence fails loudly, because verifyGroundedness(text, []) has
+// no numbers to compare against: it passes any prose and rejects any figure, which reads
+// as "verified" on exactly the outputs most likely to be fabricated.
+describe("requireGrounded", () => {
+  const evidence = ["premium: 1250", "excess: 250"];
+
+  it("refuses to pass when there is no evidence at all", () => {
+    // The bug this wrapper exists for. Digitless prose with no evidence must NOT be ok.
+    const v = requireGrounded("Your cover is ready to review.", [], "refuse");
+    expect(v.ok).toBe(false);
+    expect(v.reason).toBe("no_evidence");
+    expect(v.action).toBe("refuse");
+  });
+
+  it("treats whitespace-only evidence the same as none", () => {
+    expect(requireGrounded("Prose.", ["", "  "], "flag").reason).toBe("no_evidence");
+  });
+
+  it("accepts a figure the evidence contains", () => {
+    const v = requireGrounded("Your premium is 1250 with a 250 excess.", evidence, "refuse");
+    expect(v.ok).toBe(true);
+    expect(v.reason).toBeNull();
+    expect(v.action).toBe("accept");
+  });
+
+  it("flags a figure the evidence does not contain", () => {
+    const v = requireGrounded("Your premium is 900.", evidence, "refuse");
+    expect(v.ok).toBe(false);
+    expect(v.reason).toBe("ungrounded");
+    expect(v.mismatches).toContain(900);
+    expect(v.action).toBe("refuse");
+  });
+
+  it("carries the caller's policy through, so advisory surfaces can flag not refuse", () => {
+    expect(requireGrounded("A premium of 900.", evidence, "flag").action).toBe("flag");
+  });
+});
+
+describe("materialFigures", () => {
+  it("takes percentages, currency amounts and thousands-scale figures", () => {
+    expect(materialFigures("save 40% today")).toEqual(["40%"]);
+    expect(materialFigures("from AED 1,200")).toEqual(["1200"]);
+    expect(materialFigures("cover from 12500")).toEqual(["12500"]);
+    expect(materialFigures("0.5% interest")).toEqual(["0.5%"]);
+  });
+
+  it("ignores counts and list numbering, which are not claims", () => {
+    // A blanket numeric gate blocks this copy, which is how a gate earns a reputation for
+    // crying wolf and gets routed around.
+    expect(materialFigures("3 easy steps to cover")).toEqual([]);
+    expect(materialFigures("variant 1: cover that fits your car")).toEqual([]);
+    expect(materialFigures("within 14 days")).toEqual([]);
+  });
+});
+
+describe("materialFigures — equivalence corpus (pinned across the linear restructure)", () => {
+  // Written against the pre-restructure regex and required to stay green across it: the
+  // restructure (CodeQL js/polynomial-redos, high) changes how the pattern is evaluated,
+  // not what a figure is. These are invariance pins, not RED-first tests.
+
+  it("pins every real figure shape", () => {
+    expect(materialFigures("save 40% today")).toEqual(["40%"]);
+    expect(materialFigures("0% interest")).toEqual(["0%"]);
+    expect(materialFigures("50 % off")).toEqual(["50%"]);
+    expect(materialFigures("from AED 1,200")).toEqual(["1200"]);
+    expect(materialFigures("aed 5 per day")).toEqual(["5"]);
+    expect(materialFigures("only $999")).toEqual(["999"]);
+    expect(materialFigures("£1,234.56 monthly")).toEqual(["1234.56"]);
+    expect(materialFigures("1,200.50 per year")).toEqual(["1200.50"]);
+    expect(materialFigures("1234.")).toEqual(["1234"]);
+    expect(materialFigures("70%and 90 %")).toEqual(["70%", "90%"]);
+    expect(materialFigures("5%AED 3")).toEqual(["5%", "3"]);
+    expect(materialFigures("123,456,789 policies")).toEqual(["123456789"]);
+  });
+
+  it("pins every honest negative", () => {
+    expect(materialFigures("12.50")).toEqual([]);
+    expect(materialFigures("1,2")).toEqual([]);
+    expect(materialFigures("AED")).toEqual([]);
+    expect(materialFigures("3 easy steps to cover")).toEqual([]);
+    expect(materialFigures("within 14 days")).toEqual([]);
+  });
+
+  it("reads a European-style token whole instead of gluing digits across the decimal", () => {
+    // The one disclosed behaviour difference: the old pattern could restart mid-token and
+    // leaked "23456" out of "1.234,56" — a fragment equal to neither reading of the figure.
+    // The restructured pass reads the token whole and judges it not-a-figure. No caller
+    // produces this format (copy is en/ar with "1,234.56" grouping).
+    expect(materialFigures("1.234,56")).toEqual([]);
+  });
+
+  it("does not go quadratic on adversarial copy (CodeQL js/polynomial-redos)", () => {
+    const started = Date.now();
+    expect(materialFigures("0".repeat(200_000)).length).toBe(1);
+    expect(materialFigures("0,".repeat(100_000)).length).toBe(1);
+    expect(materialFigures("AED" + " ".repeat(100_000))).toEqual([]);
+    const long = "9".repeat(50_000);
+    expect(materialFigures(`${long}.5% now`)).toEqual([`${long}.5%`]);
+    expect(Date.now() - started).toBeLessThan(3_000);
+  });
+});
+
+describe("verifyMaterialClaims", () => {
+  it("passes a claim the evidence supplied, in either notation", () => {
+    expect(verifyMaterialClaims("save 40% today", ["Motor promo: 40% off"]).ok).toBe(true);
+    expect(verifyMaterialClaims("from AED 1200", ["quoted at AED 1,200"]).ok).toBe(true);
+  });
+
+  it("catches a percentage the brief never gave", () => {
+    const v = verifyMaterialClaims("save 40% on your policy", ["Motor insurance promo"]);
+    expect(v.ok).toBe(false);
+    expect(v.mismatches).toEqual(["40%"]);
+  });
+
+  it("catches an invented price", () => {
+    const v = verifyMaterialClaims("cover from AED 899", ["Motor insurance, price shown at quote"]);
+    expect(v.ok).toBe(false);
+    expect(v.mismatches).toEqual(["899"]);
+  });
+
+  it("fails with nothing to check against, rather than passing", () => {
+    // The same rule as `requireGrounded`: a verifier with no evidence has verified nothing.
+    expect(verifyMaterialClaims("save 40%", []).ok).toBe(false);
+    expect(verifyMaterialClaims("save 40%", ["   "]).ok).toBe(false);
+  });
+
+  it("passes prose carrying no claim at all", () => {
+    expect(verifyMaterialClaims("cover that fits your car, quote in minutes", ["Motor promo"]).ok).toBe(true);
   });
 });

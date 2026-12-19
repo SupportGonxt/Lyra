@@ -197,6 +197,34 @@ describe("proposeReallocation", () => {
     ]);
     expect(proposeReallocation(cac)).toBeNull();
   });
+  it("says whether the gap is a measurement or a draw", () => {
+    // The flagship case: 2x the point gap on 20 vs 10 conversions. It moves, and the
+    // intervals still overlap (Poisson at 10 and 20 is wide), so the ordering is NOT
+    // established. A screen must not call this a measured difference.
+    const noisy = proposeReallocation(
+      computeChannelCac([
+        { channel: "google_search", amountMinor: 100_000, conversions: 20 },
+        { channel: "meta", amountMinor: 100_000, conversions: 10 }
+      ])
+    );
+    expect(noisy).not.toBeNull();
+    expect(noisy!.orderingEstablished).toBe(false);
+    expect(noisy!.fromRange).not.toBeNull();
+    expect(noisy!.toRange).not.toBeNull();
+  });
+
+  it("calls the ordering established when the ranges actually separate", () => {
+    // 400 vs 100 conversions on the same spend: the intervals no longer touch.
+    const clear = proposeReallocation(
+      computeChannelCac([
+        { channel: "google_search", amountMinor: 1_000_000, conversions: 400 },
+        { channel: "meta", amountMinor: 1_000_000, conversions: 100 }
+      ])
+    );
+    expect(clear).not.toBeNull();
+    expect(clear!.orderingEstablished).toBe(true);
+  });
+
   it("proposes nothing with a single priced channel", () => {
     const cac = computeChannelCac([{ channel: "google_search", amountMinor: 100_000, conversions: 10 }]);
     expect(proposeReallocation(cac)).toBeNull();

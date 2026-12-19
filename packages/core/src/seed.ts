@@ -625,6 +625,19 @@ export async function seed(db: CoreDb, opts: SeedOptions = {}): Promise<SeedResu
     throw new Error("refusing to seed production with the built-in demo password — pass an explicit password");
   }
   const now = opts.now ?? T0;
+  // The wall clock, for every field whose meaning is **"relative to today"** rather than
+  // "relative to the pinned seed epoch".
+  //
+  // `now` is pinned to T0 so ids reproduce, and that is right for history: a quote requested on
+  // 6 January is a quote requested on 6 January however long the database sits. It is wrong for
+  // anything facing *forward*, because those dates do not age, they pass. Pinned to T0 they all
+  // fell due within weeks of the epoch and the demo decayed in silence: the Shariah certificate
+  // expired on 2026-12-07, the only quote expired on 2026-01-20, the renewal policy left the
+  // 45-day window on 2026-01-26, and the NBO proposal was swept as expired on 2026-02-05. Four
+  // flows dead, no test red, because the tests build their own fixtures.
+  //
+  // A caller passing an explicit `now` still gets deterministic dates for all of it.
+  const wall = opts.now ?? Date.now();
   const existing = await db
     .select({ id: schema.tenants.id })
     .from(schema.tenants)
@@ -914,7 +927,19 @@ export async function seed(db: CoreDb, opts: SeedOptions = {}): Promise<SeedResu
     health: id("pr", now + 1),
     travel: id("pr", now + 2),
     home: id("pr", now + 3),
-    life: id("pr", now + 4)
+    life: id("pr", now + 4),
+    // The four banking lines. PRODUCT_LINES has carried them since the operating model
+    // was written, but the seed created only insurance products, so a lending journey had
+    // nothing to walk. They are `active` because a bank sells them today — not because
+    // this platform can transact them (it cannot: no regulator, no licence, see licenceLine).
+    personalLoans: id("pr", now + 5),
+    creditCards: id("pr", now + 6),
+    homeLoans: id("pr", now + 7),
+    carLoans: id("pr", now + 8),
+    // The last two of the client's eleven. Pet and group medical were in PRODUCT_LINES and
+    // absent from the book, so "all eleven lines" was nine.
+    pet: id("pr", now + 9),
+    groupHealth: id("pr", now + 10)
   };
   await db.insert(schema.products).values([
     {
@@ -974,12 +999,73 @@ export async function seed(db: CoreDb, opts: SeedOptions = {}): Promise<SeedResu
           state: "certified",
           boardRef: "board:gonxt-shariah-supervisory",
           fatwaRef: "FTW-2026-014",
-          certifiedAt: now - 30 * DAY,
           // Rulings are reviewed; a demo whose certificate never expires cannot
           // show the screen that says one has.
-          expiresAt: now + 335 * DAY
+          //
+          // Measured from **today**, not from T0. Every other timestamp here is pinned to T0 so
+          // the ids reproduce, but a certificate's whole meaning is a date relative to now: pinned
+          // to T0 this one expired on 2026-12-07, and the demo's only takaful product silently
+          // stopped being sellable as takaful — `shariahCertified` returned false, `SURPLUS-DIST`'s
+          // precondition refused it, and nothing announced the change. A caller that passes an
+          // explicit `now` still gets a deterministic certificate.
+          certifiedAt: wall - 30 * DAY,
+          expiresAt: wall + 335 * DAY
         }
       }),
+      status: "active",
+      createdAt: now,
+      updatedAt: now
+    },
+    {
+      id: products.personalLoans,
+      tenantId,
+      line: "personal_loans",
+      nameJson: JSON.stringify({ en: "Personal loan", ar: "قرض شخصي" }),
+      status: "active",
+      createdAt: now,
+      updatedAt: now
+    },
+    {
+      id: products.creditCards,
+      tenantId,
+      line: "credit_cards",
+      nameJson: JSON.stringify({ en: "Credit card", ar: "بطاقة ائتمانية" }),
+      status: "active",
+      createdAt: now,
+      updatedAt: now
+    },
+    {
+      id: products.homeLoans,
+      tenantId,
+      line: "home_loans",
+      nameJson: JSON.stringify({ en: "Home loan", ar: "قرض عقاري" }),
+      status: "active",
+      createdAt: now,
+      updatedAt: now
+    },
+    {
+      id: products.carLoans,
+      tenantId,
+      line: "car_loans",
+      nameJson: JSON.stringify({ en: "Car loan", ar: "قرض سيارة" }),
+      status: "active",
+      createdAt: now,
+      updatedAt: now
+    },
+    {
+      id: products.pet,
+      tenantId,
+      line: "pet",
+      nameJson: JSON.stringify({ en: "Pet insurance", ar: "تأمين الحيوانات الأليفة" }),
+      status: "active",
+      createdAt: now,
+      updatedAt: now
+    },
+    {
+      id: products.groupHealth,
+      tenantId,
+      line: "group_health",
+      nameJson: JSON.stringify({ en: "Group medical", ar: "تأمين طبي جماعي" }),
       status: "active",
       createdAt: now,
       updatedAt: now
@@ -1315,7 +1401,7 @@ export async function seed(db: CoreDb, opts: SeedOptions = {}): Promise<SeedResu
     currency: "AED",
     sharedWithCustomerAt: now + 40_000,
     state: "complete",
-    expiresAt: now + 14 * DAY,
+    expiresAt: wall + 14 * DAY,
     createdAt: now,
     updatedAt: now + 40_000
   });
@@ -1360,7 +1446,7 @@ export async function seed(db: CoreDb, opts: SeedOptions = {}): Promise<SeedResu
       valueScore: row.valueScore,
       rationaleKey: row.rationaleKey,
       latencyMs: 900 + r * 350,
-      validUntil: now + 14 * DAY,
+      validUntil: wall + 14 * DAY,
       createdAt: now + 1_000 * (r + 1),
       updatedAt: now + 1_000 * (r + 1)
     });
@@ -1370,6 +1456,9 @@ export async function seed(db: CoreDb, opts: SeedOptions = {}): Promise<SeedResu
   /* ------------------------------------ the sale: case -> quote -> policy -> money */
   const won = responses[0]!; // the customer took the cheapest
   const caseId = id("cs", now);
+  // T0-relative, and it must stay that way: `monthKey(issuedAt)` keys the ledger batch that
+  // posts the policy, and the ledger's periods are seeded around T0. Moving this to the wall
+  // clock asks for a period in a month that does not exist.
   const issuedAt = now + 2 * DAY;
   await db.insert(schema.axisCases).values({
     id: caseId,
@@ -1389,6 +1478,55 @@ export async function seed(db: CoreDb, opts: SeedOptions = {}): Promise<SeedResu
     closedAt: issuedAt,
     createdAt: now,
     updatedAt: issuedAt
+  });
+  /* ------------------------------------ the desk's unsolved work */
+  // Three of AXIS's own hero tiles read zero without these, so each one's drill-down could be
+  // neither demonstrated nor end-to-end tested (e2e/hero-drilldown.spec.ts skipped all three on
+  // `counted === 0`). A demo whose exceptions screen has no exception is the same defect as a
+  // cert that expired before the demo: the product looks like it does less than it does.
+  //
+  // One urgent request nobody has priced closes two of them at once — and that is what an
+  // urgent request nobody answers actually looks like, rather than a contrived pair of rows.
+  // The case has no quote request behind it at all, which is why nobody has priced it: an agent
+  // opened it from the phone and it has not fanned out. Inventing a request with zero responses
+  // would also have worked and would have put a second request in every query that assumes one.
+  const silentCaseId = id("cs", now + 1);
+  await db.insert(schema.axisCases).values({
+    id: silentCaseId,
+    tenantId,
+    ref: "GNX-2601-0002",
+    kind: "quote",
+    customerId,
+    productLine: "motor",
+    channelId: channels.web,
+    quoteRequestId: null,
+    // `quoting` is an open desk status and `urgent` is the lens the exceptions screen filters on;
+    // the SLA is already blown, which is why it is on the exceptions board at all.
+    status: "quoting",
+    slaDueAt: now - 2 * DAY,
+    ownerRef: `user:${users["axis.agent"]}`,
+    teamId: teams.motor,
+    priority: "urgent",
+    source: "api",
+    currency: "AED",
+    createdAt: now - 3 * DAY,
+    updatedAt: now - 3 * DAY
+  });
+  // A document nobody has read: `received` is exactly the state "not read yet" counts.
+  await db.insert(schema.axisDocuments).values({
+    id: id("doc", now),
+    tenantId,
+    caseId: silentCaseId,
+    fileId: id("fil", now),
+    docType: "mulkiya",
+    extractionJson: null,
+    extractionConfidence: null,
+    extractionModel: null,
+    wordingJson: null,
+    verifiedBy: null,
+    verifiedAt: null,
+    status: "received",
+    createdAt: now - DAY
   });
   // docs/27 F13: the winning quote is the `dist_quote_responses` row the panel
   // already wrote. There is no second `axis_quotes` row saying the same thing —
@@ -1464,8 +1602,8 @@ export async function seed(db: CoreDb, opts: SeedOptions = {}): Promise<SeedResu
     offeringId: offerings[won.key],
     channelId: channels.web,
     policyNo: "CDR-MOT-2501-664118",
-    startAt: now - 345 * DAY,
-    endAt: now + 20 * DAY,
+    startAt: wall - 345 * DAY,
+    endAt: wall + 20 * DAY,
     premiumMinor: won.premiumMinor,
     currency: "AED",
     commissionMinor: sale.grossMinor,
@@ -1509,7 +1647,7 @@ export async function seed(db: CoreDb, opts: SeedOptions = {}): Promise<SeedResu
     reasonKey: "nbo.reason.motor_to_home",
     reasonJson: JSON.stringify({ signals: ["villa_address", "high_vehicle_value", "no_home_policy"] }),
     state: "proposed",
-    expiresAt: now + 30 * DAY,
+    expiresAt: wall + 30 * DAY,
     createdAt: now,
     updatedAt: now
   });

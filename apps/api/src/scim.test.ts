@@ -72,6 +72,7 @@ beforeAll(async () => {
   const orbitAdmin = (await database.select().from(schema.roles).where(eq(schema.roles.key, "orbit.admin")))[0]!;
   tokens.wide = await mintKey("wide", [...PROVISION, ...(JSON.parse(orbitAdmin.permissionsJson) as string[])]);
   tokens.reader = await mintKey("reader", ["core:users:read"]);
+  tokens.blind = await mintKey("blind", ["core:roles:read"]);
 }, 120_000);
 
 const userBody = (userName: string, extra: Record<string, unknown> = {}) => ({
@@ -91,6 +92,14 @@ describe("SCIM 2.0 Users", () => {
     const res = await scim("idp", "GET", "/ServiceProviderConfig");
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({ patch: { supported: true }, filter: { supported: true }, bulk: { supported: false } });
+  });
+
+  // The generated SDK publishes this operation with permission `core:users:read`, and SCIM has no
+  // global middleware in front of it — the handler was the only place a check could be, and had none.
+  // A key scoped to roles only must be refused exactly as the contract says it will be.
+  it("refuses discovery to a key that does not hold the permission its contract states", async () => {
+    const res = await scim("blind", "GET", "/ServiceProviderConfig");
+    expect(res.status).toBe(403);
   });
 
   it("creates an active person who signs in through the identity provider, and answers in SCIM", async () => {

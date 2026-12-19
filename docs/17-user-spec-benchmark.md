@@ -470,9 +470,9 @@ no out-of-band tooling. Verification is a scripted role walkthrough per release.
 | SIG-010 | Generation of ad copy, landing pages, emails, messaging templates and video scripts from a brief | M | M4 | T,E | ☐ |
 | SIG-011 | Arabic and English generated natively with separate prompting, not post-translation | M | M4 | E,A | ☐ |
 | SIG-012 | Brand kit enforcement (tokens, tone, banned terms) applied to all output | M | M4 | T | ☐ |
-| SIG-013 | Mandatory disclosures auto-appended per product line | M | M4 | T | ☐ |
+| SIG-013 | Mandatory disclosures auto-appended per product line | M | M4 | T | ☑ |
 | SIG-014 | Compliance classifier screens every creative before publish with hard-block and soft-flag lanes | M | M4 | T,E | ☐ |
-| SIG-015 | No creative can publish without passing pre-flight; bypass is impossible by configuration | M | M4 | T | ☐ |
+| SIG-015 | No creative can publish without passing pre-flight; bypass is impossible by configuration | M | M4 | T | ☑ |
 | SIG-016 | Human review lane for flagged content with decision audit | M | M4 | T | ☐ |
 | SIG-017 | Asset library with versioning, rights metadata and performance annotation | M | M4 | T | ☐ |
 | SIG-018 | Winning-pattern memory improves subsequent generation per tenant | S | M4 | T | ☐ |
@@ -516,6 +516,9 @@ no out-of-band tooling. Verification is a scripted role walkthrough per release.
 | SIG-056 | Server-side first-party event collection with consent gating | M | M4 | T | ☐ |
 | SIG-057 | Attribution reported as ranges with method disclosed; no false precision | M | M4 | T,A | ☐ |
 | SIG-058 | Path/touch analysis to conversion available | S | M4 | T | ☐ |
+| SIG-059 | Incrementality measured against a withheld person-level holdout, intention-to-treat, and a lift stated only when the sample supports one | M | M4 | T,M | ☐ |
+| SIG-060 | Coverage-table creative: exclusions listed as prominently as inclusions, every row citing a clause, an unsourced row refusing the whole table (EN/AR) | M | M4 | T | ☐ |
+| SIG-061 | Latent-demand view: quotes no provider would price, by product and channel, above the k-anonymity floor, with the providers' decline reasons | M | M4 | T | ☐ |
 
 ### 6.6 Analytics, admin, developer
 | ID | Requirement | Pri | MS | Verify | Status |

@@ -710,7 +710,12 @@ export const AXIS = register(
   r("process-events", schema.axisProcessEvents, "pev", "axis", ro("axis:metrics:read"), { immutable: true }),
   r("claims", schema.axisClaims, "clm", "axis", {
     read: "axis:claims:read",
-    create: "axis:claims:create",
+    // No `create`: POST /v1/axis/claims is the hand-written FNOL router
+    // (routes/axis.ts, gated on axis:claims:register), mounted before mountAll
+    // and emitted over the registry entry in openapi.ts. A declared create
+    // here would be a route that never runs advertising a gate nothing
+    // enforces — the §63.3 bug. The permission string itself lives on: the
+    // claimsNew notification names its audience with it (core/jobs.ts:63).
     update: "axis:claims:update"
   }, {
     approval: { update: "axis.claim_settlement", amountField: "settledMinor" },

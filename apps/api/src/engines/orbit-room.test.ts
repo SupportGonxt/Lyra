@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { and, eq } from "drizzle-orm";
 import { schema } from "@lyra/db";
 import type { CoreDb } from "@lyra/core";
-import { applyTurn, checkpoint, openRoom } from "./orbit-room.js";
+import { applyTurn, checkpoint, openRoom, roomName } from "./orbit-room.js";
 
 // docs/16 H3: AgentRoom's actual logic (a Durable Object needs a Workers
 // runtime, which this repo's plain-vitest setup does not provide — no
@@ -123,5 +123,22 @@ describe("orbit-room checkpoint", () => {
       .from(schema.orbitMessages)
       .where(eq(schema.orbitMessages.tenantId, TENANT_B));
     expect(otherMessages).toHaveLength(0);
+  });
+});
+
+describe("roomName", () => {
+  // The name is the isolation boundary: an AgentRoom holds one conversation's memory. Two pairs that
+  // join to the same string would share one room, so the name must not depend on a separator that
+  // can appear inside a tenant id or a conversation id.
+  it("keeps colliding pairs apart", () => {
+    expect(roomName("a:b", "c")).not.toBe(roomName("a", "b:c"));
+  });
+
+  it("is stable for the same pair, or a redeploy would lose the conversation", () => {
+    expect(roomName("tn_1", "cnv_1")).toBe(roomName("tn_1", "cnv_1"));
+  });
+
+  it("keeps the same conversation id apart in two tenants", () => {
+    expect(roomName("tn_1", "cnv_1")).not.toBe(roomName("tn_2", "cnv_1"));
   });
 });

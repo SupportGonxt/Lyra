@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, inArray, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNotNull, isNull, lt, sql } from "drizzle-orm";
 import { id as newId, schema } from "@lyra/db";
 import {
   assertChannel,
@@ -12,13 +12,13 @@ import {
   LOOKALIKE_PURPOSES,
   consentCovers,
   type ConsentPurpose,
-  type Ctx, moduleSettings } from "@lyra/core";
+  type Ctx, moduleSettings, holdoutBpsConfigured, holdoutSalt, isHeldOut, segmentIncrementalityFor, upliftWeight } from "@lyra/core";
 import { promptNouns, type Gateway, type PromptNouns } from "@lyra/model-gateway";
 import { recordTouch } from "./signal-attribution.js";
 import { currentPurposes, suppressedCustomerIds } from "./signal-consent.js";
 import { suppressionFloor } from "./signal-suppression.js";
-import { markProspectsContacted } from "./signal-prospects.js";
-import { recordResponse } from "./signal-responses.js";
+import { markProspectsContacted, medianMinor } from "./signal-prospects.js";
+import { CREDIT_WINDOW_MS, recordResponse } from "./signal-responses.js";
 
 // The send half of the publish loop (docs/27: "Content generation without the
 // publish loop it advertises"). SIGNAL could draft compliant ar/en creative but
@@ -101,7 +101,17 @@ export async function recipientsFor(ctx: Ctx, campaign: OutreachCampaign): Promi
   // as floors rather than audience rules — a tenant may build any audience it
   // likes, and none of them may reach somebody these suppress. Scoped to the
   // members in hand, so the cost is the audience's, not the tenant's.
-  const floor = await suppressionFloor(ctx, moduleSettings(ctx.policy, "signal").settings, members);
+  const settings = moduleSettings(ctx.policy, "signal").settings;
+  const floor = await suppressionFloor(ctx, settings, members);
+
+  // Incrementality holdout (SIG-059). A person withheld from marketing has to be withheld by the
+  // sender too, or the control group is contaminated and the readout ends up measuring the
+  // sender's targeting rather than the marketing's effect. Same function, same salt as the
+  // readout, so the two cannot drift.
+  const holdoutBps = holdoutBpsConfigured(
+    typeof settings["holdoutBps"] === "number" ? (settings["holdoutBps"] as number) : undefined
+  );
+  const salt = holdoutSalt(ctx.tenantId);
 
   // Every member's latest consent, in chunks: D1 binds at most 100 parameters
   // per statement, and the max(ts) subquery picks each customer's newest row.
@@ -122,32 +132,113 @@ export async function recipientsFor(ctx: Ctx, campaign: OutreachCampaign): Promi
   }
   const consentByCustomer = new Map(consents.map((c) => [c.customerId, c]));
 
+  // The reason each member is a prospect right now, recorded beside the arm so the readout can
+  // segment without a migration (ADR-0131 §3.1). One scoped query, chunked like the consent read
+  // above; a customer may carry several prospect rows, so the highest score wins, ties broken by
+  // customerId for a deterministic pick. A non-prospect audience leaves the map empty → reason null.
+  const reasonByCustomer = new Map<string, string>();
+  for (let i = 0; i < members.length; i += CHUNK) {
+    const rows = await ctx.db
+      .select({
+        customerId: schema.signalProspects.customerId,
+        reason: schema.signalProspects.reason,
+        score: schema.signalProspects.score
+      })
+      .from(schema.signalProspects)
+      .where(
+        and(
+          eq(schema.signalProspects.tenantId, ctx.tenantId),
+          inArray(schema.signalProspects.customerId, members.slice(i, i + CHUNK)),
+          // The same predicate the targeting branch below uses: the logged reason must be the
+          // reason the member is targeted NOW. An expired or converted row could otherwise
+          // out-score the live one and misattribute the segment the M1 rank weights
+          // (register §68.4 #3).
+          inArray(schema.signalProspects.state, ["open", "contacted"])
+        )
+      )
+      .orderBy(desc(schema.signalProspects.score), schema.signalProspects.customerId);
+    for (const r of rows) {
+      if (!reasonByCustomer.has(r.customerId)) reasonByCustomer.set(r.customerId, r.reason);
+    }
+  }
+
   const out: Recipient[] = [];
+  // Every member who reaches the holdout check is written to the durable assignment log — treated
+  // and held-out alike — and the arm is a pure hash, so it is computable even for a member the
+  // floor suppresses. The recipient set this returns is UNCHANGED: the log records the decision,
+  // it does not make one. Disposition precedence mirrors the sender's skip order exactly.
+  const assignments: (typeof schema.signalHoldoutAssignments.$inferInsert)[] = [];
   for (const customerId of members) {
-    if (floor.byCustomer.has(customerId)) continue;
+    const arm = isHeldOut(customerId, salt, holdoutBps) ? "holdout" : "treated";
     const consent = consentByCustomer.get(customerId);
-    if (!consent) continue;
     let purposes: { marketing?: boolean } = {};
     let channels: Record<string, boolean> = {};
-    try {
-      purposes = JSON.parse(consent.purposesJson) as { marketing?: boolean };
-      channels = JSON.parse(consent.channelOptinsJson) as Record<string, boolean>;
-    } catch {
-      continue;
+    let consented = false;
+    if (consent) {
+      try {
+        purposes = JSON.parse(consent.purposesJson) as { marketing?: boolean };
+        channels = JSON.parse(consent.channelOptinsJson) as Record<string, boolean>;
+        consented = purposes.marketing === true;
+      } catch {
+        consented = false; // an unreadable consent row is no consent at all
+      }
     }
-    if (purposes.marketing !== true) continue;
-    // Preference order: WhatsApp dominates response rates in the Gulf, then
-    // SMS, then email. The first opted-in channel wins; the runtime gate
-    // re-checks before anything is sent.
-    const channel = (["whatsapp", "sms", "email"] as const).find((c) => channels[c] === true);
-    if (!channel) continue;
-    out.push({ customerId, channel, address: null });
+    // Preference order: WhatsApp dominates response rates in the Gulf, then SMS, then email. The
+    // first opted-in channel wins; the runtime gate re-checks before anything is sent.
+    const channel = consented
+      ? (["whatsapp", "sms", "email"] as const).find((c) => channels[c] === true)
+      : undefined;
+    // The floor is checked FIRST so it wins over held_out, matching the order the sender has
+    // always used; then holdout, then consent (missing / unreadable / marketing not granted), then
+    // channel.
+    const disposition = floor.byCustomer.has(customerId)
+      ? "skipped_suppressed"
+      : arm === "holdout"
+        ? "held_out"
+        : !consented
+          ? "skipped_no_consent"
+          : !channel
+            ? "skipped_no_channel"
+            : "eligible";
+
+    assignments.push({
+      id: newId("asg", ctx.now),
+      tenantId: ctx.tenantId,
+      customerId,
+      campaignId: campaign.id,
+      audienceId: campaign.audienceId,
+      reason: reasonByCustomer.get(customerId) ?? null,
+      productId: null,
+      channelId: null,
+      arm,
+      disposition,
+      holdoutBps,
+      saltVersion: salt,
+      ts: ctx.now
+    });
+
+    if (channel && disposition === "eligible") out.push({ customerId, channel, address: null });
   }
+
+  // Batched insert AFTER the loop and BEFORE the return, so the log is written whether or not the
+  // sweep that called this goes on to send (ITT: assignment ≠ delivery — a later send failure must
+  // not roll back the counterfactual). Chunked to stay under D1's 100-parameter-per-statement limit
+  // (13 columns × 7 rows = 91), mirroring the consent read above and the lookalike insert.
+  for (let i = 0; i < assignments.length; i += ASSIGN_CHUNK) {
+    await ctx.db.insert(schema.signalHoldoutAssignments).values(assignments.slice(i, i + ASSIGN_CHUNK));
+  }
+
   return out;
 }
 
 const CHUNK = 90;
+// 13 columns per assignment row × 7 = 91 bound parameters, under D1's 100-per-statement limit.
+const ASSIGN_CHUNK = 7;
 const PAGE = 500;
+// The value-weight median is a statistic over the tenant's sized prospects,
+// not a census: a bounded, deterministic sample keeps it cheap, and a median
+// moves by nothing worth ranking on past a few thousand figures.
+const VALUE_SAMPLE = 5_000;
 
 type Leaf = { field: string; op: string; value: unknown };
 
@@ -179,6 +270,78 @@ export function audienceRuleProblem(def: unknown): string | null {
     return "a prospect score needs a prospect reason";
   }
   return null;
+}
+
+// ADR-0131 MIGRATE M1 (spec §3.6, §5): the rank multiplier from measured uplift is computed
+// ONCE per sweep tick — never per recipient — and cached. The TTL is the sweep cadence (two-way
+// door, spec §7): a newly cleared segment starts moving the rank within one tick of expiry.
+const UPLIFT_CACHE_TTL_MS = 5 * 60_000;
+// Evidence window: mirrors the readout route's default (`days ?? 90` in routes/signal.ts) so the
+// rank is weighted by the same study the operator sees at GET /v1/signal/incrementality/readout.
+// Spec §8's 30-day windows are the stability-review cadence, not the weight's evidence window.
+const UPLIFT_WINDOW_MS = 90 * 24 * 60 * 60_000;
+
+/** `${tenantId}:${bps}` → when it was computed + the sparse reason → weight map (entries ≠ 1 only). */
+const upliftCache = new Map<string, { at: number; weights: Map<string, number> }>();
+
+/**
+ * Measured-uplift weights by reason segment, SPARSE: only entries ≠ 1.0 are present, so a cold
+ * start (empty log, underpowered segments, bps 0, failing readout) is an empty map and the rank
+ * is exactly ADR-0130. Keyed by tenant AND study bps: a config change starts a new study
+ * (spec §5 — arms are never mixed), so the cache must never serve the old study's weights under
+ * the new one. Never throws: a slow or failing readout degrades the rank to the prior and leaves
+ * the sweep alive; the failure is NOT cached, so the next tick retries. Exported so the
+ * degrade-path catch is testable directly.
+ */
+export async function upliftWeightsByReason(ctx: Ctx): Promise<Map<string, number>> {
+  try {
+    // The study bps exactly as the readout route resolves it: the tenant's configured value.
+    const settings = moduleSettings(ctx.policy, "signal").settings;
+    const configured = typeof settings["holdoutBps"] === "number" ? (settings["holdoutBps"] as number) : undefined;
+    const bps = holdoutBpsConfigured(configured);
+    if (bps === 0) return new Map(); // no study → no weights, and nothing worth caching
+    const key = `${ctx.tenantId}:${bps}`;
+    const cached = upliftCache.get(key);
+    if (cached && ctx.now - cached.at < UPLIFT_CACHE_TTL_MS) return cached.weights;
+    const cells = await segmentIncrementalityFor(ctx, ctx.now - UPLIFT_WINDOW_MS, ctx.now, bps, "reason");
+    const weights = new Map<string, number>();
+    for (const [reason, cell] of cells) {
+      const w = upliftWeight(cell);
+      if (w !== 1) weights.set(reason, w);
+    }
+    upliftCache.set(key, { at: ctx.now, weights });
+    return weights;
+  } catch {
+    // Spec §5: the readout advises the rank; it must never kill the sweep. The blast radius of a
+    // failure is one tenant's rank falling back to ADR-0130 for one tick.
+    return new Map();
+  }
+}
+
+// Spec §8: the assignment log is kept 180 days (two-way door, §7). The purge is janitorial and
+// bounded per tick — at most MAX_PURGE_BATCHES batches of ≤ 90 rows — so a tick's delete volume
+// stays capped and each statement stays under D1's ~100-bound-param limit (90 ids + tenant).
+const ASSIGNMENT_RETENTION_MS = 180 * 24 * 60 * 60_000;
+const MAX_PURGE_BATCHES = 50;
+
+/** Delete this tenant's assignment rows older than the retention window; returns rows deleted. */
+async function purgeExpiredAssignments(ctx: Ctx): Promise<number> {
+  const cutoff = ctx.now - ASSIGNMENT_RETENTION_MS;
+  let purged = 0;
+  for (let batch = 0; batch < MAX_PURGE_BATCHES; batch += 1) {
+    const stale = await ctx.db
+      .select({ id: schema.signalHoldoutAssignments.id })
+      .from(schema.signalHoldoutAssignments)
+      .where(and(eq(schema.signalHoldoutAssignments.tenantId, ctx.tenantId), lt(schema.signalHoldoutAssignments.ts, cutoff)))
+      .limit(90);
+    if (!stale.length) break;
+    const ids = stale.map((r) => r.id);
+    await ctx.db
+      .delete(schema.signalHoldoutAssignments)
+      .where(and(eq(schema.signalHoldoutAssignments.tenantId, ctx.tenantId), inArray(schema.signalHoldoutAssignments.id, ids)));
+    purged += ids.length;
+  }
+  return purged;
 }
 
 /** Resolve an audience definition's member ids: tag leaves over customers,
@@ -216,9 +379,68 @@ export async function audienceMemberIds(ctx: Ctx, audienceId: string): Promise<s
       )
     );
   }
-  const reason = leaves.find((l) => l.field === "prospect.reason");
-  if (reason) {
+  const reasonLeaves = leaves.filter((l) => l.field === "prospect.reason");
+  // An `any` audience listing several reasons is a union, so it resolves as ONE ranked query
+  // spanning all of them (spec §3.6: rank = score × value × uplift can only reorder anything
+  // when the segments share one ordered list — the resolver's own union semantics; the old
+  // first-leaf-only read silently dropped every reason past the first. ADR-0131 M1). Under
+  // `all` several reason leaves are degenerate — no row carries two reasons — and stay
+  // first-leaf-only, exactly as before.
+  const reasons =
+    any && reasonLeaves.length > 1
+      ? reasonLeaves.map((l) => l.value as string)
+      : reasonLeaves.slice(0, 1).map((l) => l.value as string);
+  if (reasons.length) {
     const floor = leaves.find((l) => l.field === "prospect.score")?.value as number | undefined;
+    const open = and(eq(schema.signalProspects.tenantId, ctx.tenantId), inArray(schema.signalProspects.state, ["open", "contacted"]));
+    // ADR-0130: the sweep sends up to a cap per tick, so the order IS the
+    // targeting. Rank prospects by intent × value — the score weighted by the
+    // prospect's sized annual premium against the tenant's median, clamped to
+    // 0.5–2× so one huge estimate cannot starve everyone else and an unsized
+    // prospect is neither helped nor hurt by the missing figure. The median is
+    // tenant-wide across reasons, so weights mean the same thing in every
+    // campaign the tick's global cap reaches. Nothing sized anywhere → no
+    // median → the rank falls back to intent alone.
+    const sized = await ctx.db
+      .select({ est: schema.signalProspects.estAnnualPremiumMinor })
+      .from(schema.signalProspects)
+      .where(and(open, isNotNull(schema.signalProspects.estAnnualPremiumMinor)))
+      .orderBy(schema.signalProspects.customerId)
+      .limit(VALUE_SAMPLE);
+    const median = medianMinor(sized.map((s) => s.est!));
+    const rank = median
+      ? sql`${schema.signalProspects.score} * (case
+          when ${schema.signalProspects.estAnnualPremiumMinor} is null then 1.0
+          when ${schema.signalProspects.estAnnualPremiumMinor} >= ${median * 2} then 2.0
+          when ${schema.signalProspects.estAnnualPremiumMinor} * 2 <= ${median} then 0.5
+          else ${schema.signalProspects.estAnnualPremiumMinor} * 1.0 / ${median} end)`
+      : schema.signalProspects.score;
+    // ADR-0131 M1 (spec §3.6): the measured-uplift weight of each reason this query spans —
+    // sparse, so a cold start (empty log, underpowered segments, bps 0, failing readout) is an
+    // empty map and the rank expression above is used UNTOUCHED: the rank is exactly ADR-0130,
+    // byte-identical, until a segment clears the floor with a proven lift.
+    const weights = await upliftWeightsByReason(ctx);
+    const earned = (w: number | undefined): w is number => w !== undefined && Number.isFinite(w) && w !== 1;
+    let ranked = rank;
+    if (reasons.length === 1) {
+      // One segment: a uniform positive scalar preserves the order within it (the observable
+      // effect of uplift is across segments, in the multi-reason branch below). The multiply is
+      // kept because spec §3.6 defines the composite; it degenerates to the untouched expression
+      // whenever no weight is earned.
+      const w = weights.get(reasons[0]!);
+      if (earned(w)) ranked = sql`(${rank}) * ${w}`;
+    } else {
+      const cases = reasons.flatMap((r) => {
+        const w = weights.get(r);
+        return earned(w) ? [sql`when ${r} then ${w}`] : [];
+      });
+      if (cases.length) {
+        // Reason keys and weights enter through drizzle parameter binding — tenant-authored
+        // strings are never concatenated into SQL. A segment without an earned weight falls
+        // through to 1.0. The tie-break is untouched: customerId, ascending.
+        ranked = sql`(${rank}) * (case ${schema.signalProspects.reason} ${sql.join(cases, sql` `)} else 1.0 end)`;
+      }
+    }
     sets.push(
       await paged((offset) =>
         ctx.db
@@ -226,13 +448,14 @@ export async function audienceMemberIds(ctx: Ctx, audienceId: string): Promise<s
           .from(schema.signalProspects)
           .where(
             and(
-              eq(schema.signalProspects.tenantId, ctx.tenantId),
-              eq(schema.signalProspects.reason, reason.value as string),
-              inArray(schema.signalProspects.state, ["open", "contacted"]),
+              open,
+              reasons.length === 1
+                ? eq(schema.signalProspects.reason, reasons[0]!)
+                : inArray(schema.signalProspects.reason, reasons),
               floor === undefined ? undefined : gte(schema.signalProspects.score, floor)
             )
           )
-          .orderBy(schema.signalProspects.customerId)
+          .orderBy(desc(ranked), schema.signalProspects.customerId)
           .limit(PAGE)
           .offset(offset)
       )
@@ -498,6 +721,15 @@ export async function runAcquisitionSweep(
   } = {}
 ): Promise<SendOutcome> {
   const outcome: SendOutcome = { sent: 0, pendingApproval: 0, skippedQuietHours: 0, skippedCap: 0, droppedFlagged: 0 };
+  // Retention janitor (spec §8), BEFORE the quiet-hours return: a purge is not a send, and the
+  // quiet ticks are exactly when the log keeps growing. Bounded per tick, tenant-scoped, and a
+  // failure changes nothing about who may be contacted — so it is swallowed rather than allowed
+  // to kill the sweep (this engine has no logging convention; the next tick retries).
+  try {
+    await purgeExpiredAssignments(ctx);
+  } catch {
+    // intentionally silent
+  }
   if (inQuietHours(ctx.now, ctx.policy.timezone)) return outcome;
 
   const campaigns = await acquisitionCampaigns(ctx);
@@ -732,7 +964,11 @@ export async function onLeadConverted(ctx: Ctx, customerId: string, policyId: st
       and(
         eq(schema.signalAttributionEvents.tenantId, ctx.tenantId),
         eq(schema.signalAttributionEvents.customerId, customerId),
-        eq(schema.signalAttributionEvents.touchType, "lead")
+        eq(schema.signalAttributionEvents.touchType, "lead"),
+        // ADR-0131 spec §4: lead→bind credit is a window, not all history.
+        // gte mirrors recentSend (signal-responses.ts): a bind exactly
+        // CREDIT_WINDOW_MS after the lead still credits; a tick later does not.
+        gte(schema.signalAttributionEvents.ts, ctx.now - CREDIT_WINDOW_MS)
       )
     )
     .orderBy(desc(schema.signalAttributionEvents.ts))

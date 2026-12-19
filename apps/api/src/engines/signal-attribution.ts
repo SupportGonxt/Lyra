@@ -136,50 +136,136 @@ export async function funnelByCampaign(
     leads: number;
     binds: number;
     valueMinor: number;
+    /**
+     * Distinct **people** at each stage, not touches.
+     *
+     * A person is one identity across an anonymous id and a customer id. `coalesce(customer_id,
+     * anon_id)` was the first attempt and it was wrong: a visitor who browses anonymously and
+     * later signs in is `anon_1` on the first four touches and `cus_1` on the fifth, so the
+     * naive count reported two people. The anonymous ids are linked to the customer they
+     * eventually belonged to first, then de-duplicated, so the ascent from browser to customer
+     * is one person throughout.
+     */
+    people: { impressions: number; clicks: number; visits: number; leads: number; binds: number };
+    /**
+     * Touches carrying neither a customer id nor an anonymous id.
+     *
+     * These cannot be de-duplicated, cannot be joined to a person, and are therefore excluded
+     * from `people` rather than counted once each. Reported so the gap is visible.
+     */
+    unidentifiable: number;
   }>
 > {
+  const ev = schema.signalAttributionEvents;
+  // Grouped by identity as well as by stage, so the link between an anonymous id and the
+  // customer it became can be read off the same rows. Cardinality is distinct people per
+  // campaign, channel and stage — the thing being counted.
   const rows = await ctx.db
     .select({
-      campaignId: schema.signalAttributionEvents.campaignId,
-      channel: schema.signalAttributionEvents.channel,
-      touchType: schema.signalAttributionEvents.touchType,
+      campaignId: ev.campaignId,
+      channel: ev.channel,
+      touchType: ev.touchType,
+      customerId: ev.customerId,
+      anonId: ev.anonId,
       n: sql<number>`count(*)`,
-      value: sql<number>`coalesce(sum(${schema.signalAttributionEvents.valueMinor}), 0)`
+      value: sql<number>`coalesce(sum(${ev.valueMinor}), 0)`
     })
-    .from(schema.signalAttributionEvents)
-    .where(
-      and(
-        eq(schema.signalAttributionEvents.tenantId, ctx.tenantId),
-        gte(schema.signalAttributionEvents.ts, since),
-        sql`${schema.signalAttributionEvents.ts} < ${until}`
-      )
-    )
-    .groupBy(
-      schema.signalAttributionEvents.campaignId,
-      schema.signalAttributionEvents.channel,
-      schema.signalAttributionEvents.touchType
-    );
+    .from(ev)
+    .where(and(eq(ev.tenantId, ctx.tenantId), gte(ev.ts, since), sql`${ev.ts} < ${until}`))
+    .groupBy(ev.campaignId, ev.channel, ev.touchType, ev.customerId, ev.anonId);
 
-  const byKey = new Map<
-    string,
-    { campaignId: string | null; channel: string; impressions: number; clicks: number; visits: number; leads: number; binds: number; valueMinor: number }
-  >();
+  // Which customer an anonymous browser turned out to be. The first association wins; the
+  // window is the same one the funnel reports over, so the mapping never refers to a period
+  // the reader cannot see.
+  const anonToCustomer = new Map<string, string>();
+  for (const row of rows) {
+    if (row.customerId && row.anonId && !anonToCustomer.has(row.anonId)) {
+      anonToCustomer.set(row.anonId, row.customerId);
+    }
+  }
+  const personOf = (customerId: string | null, anonId: string | null): string | null => {
+    if (customerId) return `c:${customerId}`;
+    if (!anonId) return null;
+    // The browser resolved to a customer: same person, so the same key.
+    const linked = anonToCustomer.get(anonId);
+    return linked ? `c:${linked}` : `a:${anonId}`;
+  };
+
+  type Stage = "impressions" | "clicks" | "visits" | "leads" | "binds";
+  const STAGE_OF: Record<string, Stage> = {
+    impression: "impressions",
+    click: "clicks",
+    visit: "visits",
+    lead: "leads",
+    bind: "binds"
+  };
+
+  const byKey = new Map<string, {
+    campaignId: string | null;
+    channel: string;
+    impressions: number;
+    clicks: number;
+    visits: number;
+    leads: number;
+    binds: number;
+    valueMinor: number;
+    people: Record<Stage, Set<string>>;
+    unidentifiable: number;
+  }>();
+
   for (const row of rows) {
     const key = `${row.campaignId ?? "organic"}:${row.channel}`;
-    const agg =
-      byKey.get(key) ??
-      { campaignId: row.campaignId, channel: row.channel, impressions: 0, clicks: 0, visits: 0, leads: 0, binds: 0, valueMinor: 0 };
-    if (row.touchType === "impression") agg.impressions += row.n;
-    else if (row.touchType === "click") agg.clicks += row.n;
-    else if (row.touchType === "visit") agg.visits += row.n;
-    else if (row.touchType === "lead") agg.leads += row.n;
-    else if (row.touchType === "bind") {
-      agg.binds += row.n;
-      agg.valueMinor += row.value;
+    const agg = byKey.get(key) ?? {
+      campaignId: row.campaignId,
+      channel: row.channel,
+      impressions: 0,
+      clicks: 0,
+      visits: 0,
+      leads: 0,
+      binds: 0,
+      valueMinor: 0,
+      people: {
+        impressions: new Set<string>(),
+        clicks: new Set<string>(),
+        visits: new Set<string>(),
+        leads: new Set<string>(),
+        binds: new Set<string>()
+      },
+      unidentifiable: 0
+    };
+    const person = personOf(row.customerId, row.anonId);
+    const stage = STAGE_OF[row.touchType];
+    if (!person) agg.unidentifiable += Number(row.n ?? 0);
+    if (!stage) {
+      // An unknown touch type is counted in no stage: the funnel has five and a row that is
+      // not one of them must not be folded into the nearest.
+      byKey.set(key, agg);
+      continue;
     }
+    agg[stage] += Number(row.n ?? 0);
+    if (person) agg.people[stage].add(person);
+    if (row.touchType === "bind") agg.valueMinor += Number(row.value ?? 0);
     byKey.set(key, agg);
   }
-  return [...byKey.values()];
+
+  return [...byKey.values()].map((agg) => ({
+    campaignId: agg.campaignId,
+    channel: agg.channel,
+    impressions: agg.impressions,
+    clicks: agg.clicks,
+    visits: agg.visits,
+    leads: agg.leads,
+    binds: agg.binds,
+    valueMinor: agg.valueMinor,
+    people: {
+      impressions: agg.people.impressions.size,
+      clicks: agg.people.clicks.size,
+      visits: agg.people.visits.size,
+      leads: agg.people.leads.size,
+      binds: agg.people.binds.size
+    },
+    unidentifiable: agg.unidentifiable
+  }));
 }
 
 export interface AcquisitionCostRange {
@@ -192,6 +278,15 @@ export interface AcquisitionCostRange {
   binds: number;
   /** Null when nothing was acquired: there is no acquisition to price. */
   range: CacRange | null;
+  /**
+   * Bind touches carrying no currency, excluded when the window names one.
+   *
+   * A bind whose currency is unknown cannot be divided into a currency-scoped spend figure
+   * without asserting it was in that currency. It is excluded — which overstates cost rather
+   * than understating it — and counted here so the exclusion is visible instead of silently
+   * narrowing the denominator.
+   */
+  bindsWithUnknownCurrency: number;
 }
 
 /**
@@ -242,11 +337,17 @@ export async function acquisitionCostRange(
       )
       .then((rows) => rows[0]?.v ?? 0),
     ctx.db
-      .select({ channel: touches.channel, prior: priorChannels })
+      .select({ channel: touches.channel, currency: touches.currency, prior: priorChannels })
       .from(touches)
       .where(and(eq(touches.tenantId, ctx.tenantId), eq(touches.touchType, "bind"), gte(touches.ts, window.since), lt(touches.ts, window.until)))
   ]);
-  const binds = rows.map((row) => {
+  // Currency scoping applies to BOTH sides of the ratio. Filtering spend alone divides a
+  // single currency's spend by every currency's binds, which understates acquisition cost by
+  // exactly the foreign share — and this is the figure NORTH republishes as `cost_per_acquisition`.
+  const unknownCurrency = currency === null ? 0 : rows.filter((row) => row.currency === null).length;
+  const scoped = currency === null ? rows : rows.filter((row) => row.currency === currency);
+
+  const binds = scoped.map((row) => {
     const seen = row.prior ? row.prior.split("\u001f") : [];
     return { channel: row.channel, mixed: seen.some((c) => c !== row.channel), touched: channel !== null && seen.includes(channel) };
   });
@@ -261,6 +362,7 @@ export async function acquisitionCostRange(
     currency,
     spendMinor: spent,
     binds: credited.length,
-    range: cacRange({ spendMinor: spent, conversions: credited.length, creditLow, creditHigh })
+    range: cacRange({ spendMinor: spent, conversions: credited.length, creditLow, creditHigh }),
+    bindsWithUnknownCurrency: unknownCurrency
   };
 }

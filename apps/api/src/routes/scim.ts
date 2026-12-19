@@ -1,5 +1,5 @@
 import { Hono, type Context } from "hono";
-import { AppError, ForbiddenError } from "@lyra/core";
+import { AppError, ForbiddenError, require_ } from "@lyra/core";
 import {
   ERROR,
   createUser,
@@ -52,8 +52,12 @@ const q = (c: Context<App>) => ({
   ...(c.req.query("count") !== undefined ? { count: c.req.query("count")! } : {})
 });
 
-scimRoutes.get("/ServiceProviderConfig", (c) =>
-  reply(c, {
+scimRoutes.get("/ServiceProviderConfig", (c) => {
+  // The contract publishes this operation with `core:users:read`; this handler is the only place a
+  // check can live (no global auth middleware fronts /v1), and it had none.
+  const ctx = c.get("ctx");
+  require_(ctx.actor, "core:users:read", { tenantId: ctx.tenantId, module: "core" });
+  return reply(c, {
     schemas: ["urn:ietf:params:scim:schemas:core:2.0:ServiceProviderConfig"],
     patch: { supported: true },
     bulk: { supported: false, maxOperations: 0, maxPayloadSize: 0 },
@@ -62,8 +66,8 @@ scimRoutes.get("/ServiceProviderConfig", (c) =>
     sort: { supported: false },
     etag: { supported: false },
     authenticationSchemes: [{ type: "oauthbearertoken", name: "API key", description: "A tenant API key carrying core:users and core:roles scopes" }]
-  })
-);
+  });
+});
 
 scimRoutes.get("/Users", async (c) => reply(c, await listUsers(c.get("ctx"), q(c))));
 scimRoutes.post("/Users", async (c) => reply(c, await createUser(c.get("ctx"), await scimBody(c)), 201));

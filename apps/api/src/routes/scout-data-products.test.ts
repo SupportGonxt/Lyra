@@ -298,6 +298,11 @@ describe("POST /data-products/:id/deliver", () => {
       suppressed: 1,
       cells: [{ emirate: "dubai", requests: 25, bindRateBps: 2_000, medianQuotedPremiumMinor: 112_000 }]
     });
+    // The bind rate carries the evidence it stands on: 5 of 25 is 2000bps, and a cell at
+    // n=25 does not support that figure to two digits.
+    const cell = (cut as unknown as { cells: { bindRateBps: number; bindRateLowBps: number; bindRateHighBps: number }[] }).cells[0]!;
+    expect(cell.bindRateLowBps).toBeLessThan(cell.bindRateBps);
+    expect(cell.bindRateHighBps).toBeGreaterThan(cell.bindRateBps);
     // Nothing identifying survives aggregation.
     expect(JSON.stringify(cut)).not.toMatch(/Private Person|cust_|qr_/);
 
