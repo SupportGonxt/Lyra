@@ -325,6 +325,127 @@ describe("onLeadConverted", () => {
     await recordTouch(ctx, { touchType: "lead", channel: "whatsapp", campaignId, customerId: "cus_1" });
     expect(await onLeadConverted(ctx, "cus_1", "pol_9")).toBe(false);
   });
+
+  it("credits a bind inside the 14d window — 13d behaves exactly as before", async () => {
+    const campaignId = await seedCampaign();
+    const ts = ctx.now - 13 * 86_400_000;
+    await ctx.db.insert(schema.signalAttributionEvents).values({
+      id: "ate_13d",
+      tenantId: "t_1",
+      customerId: "cus_1",
+      touchType: "lead",
+      channel: "whatsapp",
+      campaignId,
+      ts
+    });
+    await ctx.db.insert(schema.signalOutreach).values({
+      id: "otr_13d",
+      tenantId: "t_1",
+      campaignId,
+      customerId: "cus_1",
+      channel: "whatsapp",
+      locale: "en",
+      text: "hello",
+      state: "sent",
+      approvedBy: "auto",
+      aiAuditId: null,
+      ts
+    });
+
+    expect(await onLeadConverted(ctx, "cus_1", "pol_9")).toBe(true);
+    const [row] = await ctx.db.select().from(schema.signalOutreach).where(eq(schema.signalOutreach.id, "otr_13d"));
+    expect(row?.state).toBe("converted");
+    expect(row?.convertedRef).toBe("pol_9");
+  });
+
+  it("no credit for a stale lead — a bind 15d after the lead is not about that send", async () => {
+    const campaignId = await seedCampaign();
+    const ts = ctx.now - 15 * 86_400_000;
+    await ctx.db.insert(schema.signalAttributionEvents).values({
+      id: "ate_15d",
+      tenantId: "t_1",
+      customerId: "cus_1",
+      touchType: "lead",
+      channel: "whatsapp",
+      campaignId,
+      ts
+    });
+    await ctx.db.insert(schema.signalOutreach).values({
+      id: "otr_15d",
+      tenantId: "t_1",
+      campaignId,
+      customerId: "cus_1",
+      channel: "whatsapp",
+      locale: "en",
+      text: "hello",
+      state: "sent",
+      approvedBy: "auto",
+      aiAuditId: null,
+      ts
+    });
+
+    expect(await onLeadConverted(ctx, "cus_1", "pol_9")).toBe(false);
+    const [row] = await ctx.db.select().from(schema.signalOutreach).where(eq(schema.signalOutreach.id, "otr_15d"));
+    expect(row?.state).toBe("sent");
+    expect(row?.convertedRef).toBeNull();
+    // A stale attribution leaves no trace: no bind response, no closed event.
+    expect(await ctx.db.select().from(schema.signalResponses)).toHaveLength(0);
+  });
+
+  it("boundary: exactly 14d still credits (gte, mirroring recentSend); a tick past does not", async () => {
+    const campaignId = await seedCampaign();
+    const edge = ctx.now - 14 * 86_400_000; // exactly CREDIT_WINDOW_MS before the bind
+    await ctx.db.insert(schema.signalAttributionEvents).values({
+      id: "ate_14d",
+      tenantId: "t_1",
+      customerId: "cus_1",
+      touchType: "lead",
+      channel: "whatsapp",
+      campaignId,
+      ts: edge
+    });
+    await ctx.db.insert(schema.signalOutreach).values({
+      id: "otr_14d",
+      tenantId: "t_1",
+      campaignId,
+      customerId: "cus_1",
+      channel: "whatsapp",
+      locale: "en",
+      text: "hello",
+      state: "sent",
+      approvedBy: "auto",
+      aiAuditId: null,
+      ts: edge
+    });
+    expect(await onLeadConverted(ctx, "cus_1", "pol_9")).toBe(true);
+
+    // One millisecond past the window: same shape, no credit. cus_2 needs no
+    // seeded row — onLeadConverted reads only the attribution + outreach tables.
+    const past = edge - 1;
+    await ctx.db.insert(schema.signalAttributionEvents).values({
+      id: "ate_14d1ms",
+      tenantId: "t_1",
+      customerId: "cus_2",
+      touchType: "lead",
+      channel: "whatsapp",
+      campaignId,
+      ts: past
+    });
+    await ctx.db.insert(schema.signalOutreach).values({
+      id: "otr_14d1ms",
+      tenantId: "t_1",
+      campaignId,
+      customerId: "cus_2",
+      channel: "whatsapp",
+      locale: "en",
+      text: "hello",
+      state: "sent",
+      approvedBy: "auto",
+      aiAuditId: null,
+      ts: past
+    });
+    expect(await onLeadConverted(ctx, "cus_2", "pol_9")).toBe(false);
+  });
 });
 
 describe("acquisitionCampaigns", () => {

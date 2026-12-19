@@ -10,8 +10,10 @@ import { markProspectsResponded } from "./signal-prospects.js";
 export const RESPONSE_KINDS = ["delivered", "read", "replied", "lead", "bind", "opted_out"] as const;
 export type ResponseKind = (typeof RESPONSE_KINDS)[number];
 
-/** A reply or opt-out this long after the send is not about the send. */
-const CREDIT_WINDOW_MS = 14 * 86_400_000;
+/** A reply or opt-out this long after the send is not about the send. The same
+ * window bounds lead→bind credit (ADR-0131 spec §4): a bind this long after the
+ * lead is not about that lead either. */
+export const CREDIT_WINDOW_MS = 14 * 86_400_000;
 
 type OutreachRow = typeof schema.signalOutreach.$inferSelect;
 

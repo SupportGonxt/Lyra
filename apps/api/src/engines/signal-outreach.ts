@@ -18,7 +18,7 @@ import { recordTouch } from "./signal-attribution.js";
 import { currentPurposes, suppressedCustomerIds } from "./signal-consent.js";
 import { suppressionFloor } from "./signal-suppression.js";
 import { markProspectsContacted, medianMinor } from "./signal-prospects.js";
-import { recordResponse } from "./signal-responses.js";
+import { CREDIT_WINDOW_MS, recordResponse } from "./signal-responses.js";
 
 // The send half of the publish loop (docs/27: "Content generation without the
 // publish loop it advertises"). SIGNAL could draft compliant ar/en creative but
@@ -964,7 +964,11 @@ export async function onLeadConverted(ctx: Ctx, customerId: string, policyId: st
       and(
         eq(schema.signalAttributionEvents.tenantId, ctx.tenantId),
         eq(schema.signalAttributionEvents.customerId, customerId),
-        eq(schema.signalAttributionEvents.touchType, "lead")
+        eq(schema.signalAttributionEvents.touchType, "lead"),
+        // ADR-0131 spec §4: lead→bind credit is a window, not all history.
+        // gte mirrors recentSend (signal-responses.ts): a bind exactly
+        // CREDIT_WINDOW_MS after the lead still credits; a tick later does not.
+        gte(schema.signalAttributionEvents.ts, ctx.now - CREDIT_WINDOW_MS)
       )
     )
     .orderBy(desc(schema.signalAttributionEvents.ts))
