@@ -241,16 +241,31 @@ export function verifyGroundedClaims(text: string, grounding: GroundingClaims): 
  * figure — normalised to digits so `1,200` and `1200` compare equal. Everything else is prose.
  */
 export function materialFigures(text: string): string[] {
+  // One linear pass: after the first digit everything is optional, so no branch can fail late
+  // inside a long digit run. The previous alternation required '%' (or a separate
+  // thousands-scale branch) deep in the pattern, which made the percent branch give back
+  // character-by-character at every start position of a run — a polynomial-backtracking path
+  // on uncontrolled copy (CodeQL js/polynomial-redos, high). The claim decision that branch
+  // used to make inside the regex — "carries %, is currency-prefixed, or is thousands-scale" —
+  // is made in the filter below; the accepted language is unchanged for every real figure
+  // shape, pinned by the equivalence corpus in narrator-verify.test.ts. NUMBER_RE above has
+  // always used this linear shape.
   const pattern =
-    /(?:\d[\d,]*(?:\.\d+)?\s*%|(?:AED|SAR|EGP|USD|GBP|EUR|QAR|KWD|BHD|OMR|JOD)\s*\d[\d,]*(?:\.\d+)?|[$£€]\s*\d[\d,]*(?:\.\d+)?|\d[\d,]{3,}(?:\.\d+)?)/gi;
+    /(?:(?:AED|SAR|EGP|USD|GBP|EUR|QAR|KWD|BHD|OMR|JOD)\s*\d[\d,]*(?:\.\d+)?|[$£€]\s*\d[\d,]*(?:\.\d+)?|\d[\d,]*(?:\.\d+)?(?:\s*%)?)/gi;
   // The `%` is kept: 40 and 40% are different claims, and folding them together would let a
   // discount borrow a count's figure.
-  return (text.match(pattern) ?? []).map((raw) =>
-    raw
-      .replace(/[^\d.,%]/g, "")
-      .replace(/,/g, "")
-      .replace(/\.$/, "")
-  );
+  return (text.match(pattern) ?? [])
+    .filter((raw) => {
+      if (raw.endsWith("%")) return true; // a percentage is always a claim
+      if (!/^\d/.test(raw)) return true; // currency- or symbol-prefixed amount
+      return (raw.split(".", 1)[0] ?? "").length >= 4; // thousands-scale: \d + {3,} of [\d,]
+    })
+    .map((raw) =>
+      raw
+        .replace(/[^\d.,%]/g, "")
+        .replace(/,/g, "")
+        .replace(/\.$/, "")
+    );
 }
 
 /**

@@ -172,6 +172,53 @@ describe("materialFigures", () => {
   });
 });
 
+describe("materialFigures — equivalence corpus (pinned across the linear restructure)", () => {
+  // Written against the pre-restructure regex and required to stay green across it: the
+  // restructure (CodeQL js/polynomial-redos, high) changes how the pattern is evaluated,
+  // not what a figure is. These are invariance pins, not RED-first tests.
+
+  it("pins every real figure shape", () => {
+    expect(materialFigures("save 40% today")).toEqual(["40%"]);
+    expect(materialFigures("0% interest")).toEqual(["0%"]);
+    expect(materialFigures("50 % off")).toEqual(["50%"]);
+    expect(materialFigures("from AED 1,200")).toEqual(["1200"]);
+    expect(materialFigures("aed 5 per day")).toEqual(["5"]);
+    expect(materialFigures("only $999")).toEqual(["999"]);
+    expect(materialFigures("£1,234.56 monthly")).toEqual(["1234.56"]);
+    expect(materialFigures("1,200.50 per year")).toEqual(["1200.50"]);
+    expect(materialFigures("1234.")).toEqual(["1234"]);
+    expect(materialFigures("70%and 90 %")).toEqual(["70%", "90%"]);
+    expect(materialFigures("5%AED 3")).toEqual(["5%", "3"]);
+    expect(materialFigures("123,456,789 policies")).toEqual(["123456789"]);
+  });
+
+  it("pins every honest negative", () => {
+    expect(materialFigures("12.50")).toEqual([]);
+    expect(materialFigures("1,2")).toEqual([]);
+    expect(materialFigures("AED")).toEqual([]);
+    expect(materialFigures("3 easy steps to cover")).toEqual([]);
+    expect(materialFigures("within 14 days")).toEqual([]);
+  });
+
+  it("reads a European-style token whole instead of gluing digits across the decimal", () => {
+    // The one disclosed behaviour difference: the old pattern could restart mid-token and
+    // leaked "23456" out of "1.234,56" — a fragment equal to neither reading of the figure.
+    // The restructured pass reads the token whole and judges it not-a-figure. No caller
+    // produces this format (copy is en/ar with "1,234.56" grouping).
+    expect(materialFigures("1.234,56")).toEqual([]);
+  });
+
+  it("does not go quadratic on adversarial copy (CodeQL js/polynomial-redos)", () => {
+    const started = Date.now();
+    expect(materialFigures("0".repeat(200_000)).length).toBe(1);
+    expect(materialFigures("0,".repeat(100_000)).length).toBe(1);
+    expect(materialFigures("AED" + " ".repeat(100_000))).toEqual([]);
+    const long = "9".repeat(50_000);
+    expect(materialFigures(`${long}.5% now`)).toEqual([`${long}.5%`]);
+    expect(Date.now() - started).toBeLessThan(3_000);
+  });
+});
+
 describe("verifyMaterialClaims", () => {
   it("passes a claim the evidence supplied, in either notation", () => {
     expect(verifyMaterialClaims("save 40% today", ["Motor promo: 40% off"]).ok).toBe(true);
