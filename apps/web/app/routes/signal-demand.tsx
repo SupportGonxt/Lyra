@@ -11,8 +11,12 @@ import {
   safe,
   windowDays,
   type Incrementality,
+  type IncrementalityArm,
+  type Label,
   type LatentCell,
-  type LatentDemand
+  type LatentDemand,
+  type SegmentCell,
+  type SegmentReadoutResponse
 } from "./signal.shared";
 
 // Two questions the spend-led views cannot answer. Latent demand is the panel saying "we don't
@@ -24,29 +28,36 @@ import {
 // study after seeing the numbers, which is how a lift gets manufactured.
 
 const emptyDemand = (): LatentDemand => ({ cells: [], requestsConsidered: 0, unpricedConsidered: 0, floor: 20 });
+const emptySegments = (): SegmentReadoutResponse => ({ segment: "reason", cells: [] });
 
 export async function loader({ request, context }: LoaderFunctionArgs) {
   const env = context.get(cloudflare).env;
   const url = new URL(request.url);
   const days = windowDays(url.searchParams.get("days"));
 
-  const [demand, incrementality] = await Promise.all([
+  const [demand, incrementality, segments] = await Promise.all([
     safe(
       () => api<LatentDemand>(`/v1/signal/demand/latent?days=${days}`, { env, request }),
       emptyDemand()
     ),
     // Absent for a role without spend read is not an error: the page still has the demand view.
-    safe(() => api<Incrementality>(`/v1/signal/incrementality/readout?days=${days}`, { env, request }), null)
+    safe(() => api<Incrementality>(`/v1/signal/incrementality/readout?days=${days}`, { env, request }), null),
+    // The per-reason cut (ADR-0131 §5) rides the durable assignment log. A failing or forbidden
+    // slice must not take the tab down — empty cells render the honest collecting-data state.
+    safe(
+      () => api<SegmentReadoutResponse>(`/v1/signal/incrementality/readout?segment=reason&days=${days}`, { env, request }),
+      emptySegments()
+    )
   ]);
 
-  return { days, demand, incrementality };
+  return { days, demand, incrementality, segments };
 }
 
 export default function DemandScreen() {
   const loaded = useLoaderData<typeof loader>();
   const shell = useSignalSessionData();
   const l = labelsIn(shell?.locale ?? "en", shell?.domainPack);
-  const { demand, incrementality } = loaded;
+  const { demand, incrementality, segments } = loaded;
   const summary = incrementality ? incrementalitySummary(incrementality) : null;
 
   return (
@@ -138,6 +149,11 @@ export default function DemandScreen() {
         </Card>
       ) : null}
 
+      {/* The segment cut shares the global readout's permission (signal:spend:read); when the
+          global study is absent for a role, the cut is too — hide both rather than show a
+          collecting state that is really a refusal. */}
+      {incrementality ? <SegmentUpliftCard cells={segments.cells} l={l} locale={shell?.locale ?? "en"} /> : null}
+
       <footer className="flex flex-wrap gap-4">
         <Link to="/signal/cockpit" className="font-ui text-13 text-accent underline-offset-2 hover:underline">
           {l("dem.openCockpit")}
@@ -169,4 +185,91 @@ function cellColumns(l: ReturnType<typeof labelsIn>, floor: number): Array<Colum
         )
     }
   ];
+}
+
+/**
+ * The per-segment readout (ADR-0131 §5): a stable `lift_reversed` is surfaced, not silent — an
+ * alert for the operator to pause and review, never an automatic stop and never a negative rank
+ * weight. Read-only like the rest of this screen. The verdict vocabulary is the shared `dem.v.*`
+ * one; this card never invents a verdict word of its own.
+ */
+export function SegmentUpliftCard({ cells, l, locale }: { cells: SegmentCell[]; l: Label; locale: string }) {
+  return (
+    <Card title={l("dem.segTitle")} description={l("dem.segLede")}>
+      {cells.length === 0 ? (
+        <EmptyState title={l("dem.segEmpty")} body={l("dem.segEmptyBody")} className="mt-4" />
+      ) : (
+        <Table
+          className="mt-4"
+          caption={l("dem.segTitle")}
+          captionHidden
+          rowKey={(cell) => cell.key}
+          rows={cells}
+          columns={segmentColumns(l, locale)}
+        />
+      )}
+    </Card>
+  );
+}
+
+function segmentColumns(l: Label, locale: string): Array<Column<SegmentCell>> {
+  const arm = (a: IncrementalityArm): string =>
+    `${a.eligible.toLocaleString(locale)} → ${a.converted.toLocaleString(locale)}${a.ratePct !== null ? ` · ${a.ratePct}%` : ""}`;
+  return [
+    { key: "reason", header: l("dem.segReason"), render: (cell) => cell.key },
+    { key: "treated", header: l("dem.treated"), numeric: true, render: (cell) => arm(cell.treated) },
+    { key: "holdout", header: l("dem.holdout"), numeric: true, render: (cell) => arm(cell.holdout) },
+    {
+      key: "lift",
+      header: l("dem.lift"),
+      numeric: true,
+      // The same gate as the global card, per cell: no lift figure without a control group.
+      render: (cell) => {
+        const s = incrementalitySummary(cell);
+        return s.showsLift && cell.absoluteLiftPct !== null ? (
+          `${cell.absoluteLiftPct > 0 ? "+" : ""}${cell.absoluteLiftPct.toFixed(1)}%`
+        ) : (
+          <NoData reason={l(s.verdictKey)} />
+        );
+      }
+    },
+    {
+      key: "verdict",
+      header: l("dem.verdict"),
+      render: (cell) => {
+        const s = incrementalitySummary(cell);
+        return (
+          <span className="flex flex-col items-start gap-1">
+            <Badge tone={s.tone === "accent" ? "accent" : s.tone === "warn" ? "danger" : "neutral"}>
+              {l(s.verdictKey)}
+            </Badge>
+            {segmentNote(cell, l, locale)}
+          </span>
+        );
+      }
+    }
+  ];
+}
+
+/** The operator-facing line under the verdict: an alert on a measured loss, the honest gap on a
+ *  young study, a neutral collecting state when there is no comparison to make. */
+function segmentNote(cell: SegmentCell, l: Label, locale: string) {
+  if (cell.verdict === "lift_reversed") {
+    return (
+      <span role="alert" className="font-ui text-13 text-danger">
+        {l("dem.segAlert")}
+      </span>
+    );
+  }
+  if (cell.verdict === "underpowered" && cell.neededPerArm !== null) {
+    return (
+      <span className="font-ui text-13 text-muted">
+        {l("dem.segNeeds", { n: cell.neededPerArm.toLocaleString(locale) })}
+      </span>
+    );
+  }
+  if (cell.verdict === "no_holdout" || cell.verdict === "no_demand") {
+    return <span className="font-ui text-13 text-muted">{l("dem.segCollecting")}</span>;
+  }
+  return null;
 }

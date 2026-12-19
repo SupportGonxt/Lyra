@@ -199,6 +199,21 @@ export interface Incrementality {
   neededPerArm: number | null;
 }
 
+/** Mirror of the per-segment readout (ADR-0131 §3.5): GET .../incrementality/readout?segment=reason
+ *  answers `{segment, cells}`, each cell one global readout cut on a segment key. `source` says
+ *  where the arms came from — the durable assignment log ("log"), or the recomputed-hash fallback
+ *  ("recomputed"), which a later holdout-config change would re-split. */
+export interface SegmentCell extends Incrementality {
+  /** The segment value — for `segment=reason`, the prospect reason logged at the decision. */
+  key: string;
+  source: "log" | "recomputed";
+}
+
+export interface SegmentReadoutResponse {
+  segment: string;
+  cells: SegmentCell[];
+}
+
 export interface IncrementalitySummary {
   /** `dem.v.<verdict>` — the screen never invents a verdict word of its own. */
   verdictKey: string;
@@ -1608,6 +1623,14 @@ const LABELS: Record<string, Record<string, string>> = {
     "dem.noHoldoutAction": "Switch a holdout on in Signal settings before reading any lift.",
     "dem.openCockpit": "Open the cockpit",
     "dem.audience": "Held out",
+    "dem.segTitle": "Uplift by prospect reason",
+    "dem.segLede": "The same measured question, cut by why each person was a prospect — each reason against its own withheld group.",
+    "dem.segReason": "Prospect reason",
+    "dem.segAlert": "Outreach may be hurting this segment — pause and review before the next send; nothing stops automatically.",
+    "dem.segNeeds": "Needs {n} more eligible people per arm before this can be called.",
+    "dem.segCollecting": "Collecting data",
+    "dem.segEmpty": "No segments yet",
+    "dem.segEmptyBody": "Segments appear once outreach starts logging who was treated and who was withheld; the study collects data from the first send onward.",
     "aud.lede": "What each audience is worth against what it costs to reach.",
     "aud.caption": "Value, cost and conversion per audience",
     "aud.size": "Size",
@@ -2360,6 +2383,14 @@ const LABELS: Record<string, Record<string, string>> = {
     "dem.noHoldoutAction": "شغّل مجموعة محجوبة في إعدادات Signal قبل قراءة أي أثر.",
     "dem.openCockpit": "افتح لوحة القيادة",
     "dem.audience": "المحجوبون",
+    "dem.segTitle": "الأثر حسب سبب العميل المحتمل",
+    "dem.segLede": "السؤال المقاس نفسه، مقطّعًا حسب سبب اعتبار كل شخص عميلًا محتملًا — كل شريحة مقابل مجموعتها المحجوبة.",
+    "dem.segReason": "سبب العميل المحتمل",
+    "dem.segAlert": "قد يؤذي التواصل هذه الشريحة — أوقفوه وراجعوه قبل الإرسال التالي؛ لا شيء يتوقف تلقائيًا.",
+    "dem.segNeeds": "تحتاج {n} مؤهلًا إضافيًا في كل مجموعة قبل إصدار حكم.",
+    "dem.segCollecting": "جارٍ جمع البيانات",
+    "dem.segEmpty": "لا شرائح بعد",
+    "dem.segEmptyBody": "تظهر الشرائح عندما يبدأ التواصل بتسجيل من عولج ومن حُجب؛ ويبدأ القياس من أول إرسال.",
     "aud.lede": "قيمة كل جمهور مقابل تكلفة الوصول إليه.",
     "aud.caption": "القيمة والتكلفة ومعدل التحويل لكل جمهور",
     "aud.size": "الحجم",

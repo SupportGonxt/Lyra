@@ -1,8 +1,17 @@
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { LoaderFunctionArgs } from "react-router";
 import type { Env } from "../env";
-import { incrementalitySummary, latentReasons, type Incrementality, type LatentCell } from "./signal.shared";
-import { loader } from "./signal-demand";
+import {
+  incrementalitySummary,
+  labelsIn,
+  latentReasons,
+  type Incrementality,
+  type LatentCell,
+  type SegmentCell,
+  type SegmentReadoutResponse
+} from "./signal.shared";
+import { SegmentUpliftCard, loader } from "./signal-demand";
 
 const env = { ENVIRONMENT: "test", API_ORIGIN: "https://api.test", SESSION_COOKIE: "s" } as Env;
 
@@ -106,5 +115,101 @@ describe("latentReasons", () => {
       ]
     };
     expect(latentReasons(cell)).toBe("Vehicle over 12 years (20) · timeout (5)");
+  });
+});
+
+/* --------------------------------------- per-reason segment cut (ADR-0131 §5, spec §5) */
+
+const segmentCell = (over: Partial<SegmentCell> = {}): SegmentCell => ({
+  ...readout(),
+  key: "whitespace",
+  source: "log",
+  ...over
+});
+
+const segmented = (cells: SegmentCell[]): SegmentReadoutResponse => ({ segment: "reason", cells });
+
+describe("demand screen: per-reason segment cut", () => {
+  it("asks the segment cut for the same window and passes its cells through", async () => {
+    const urls = stubFetch(json(demand), json(readout()), json(segmented([segmentCell()])));
+    const loaded = await loader(args("?days=30"));
+    expect(urls.some((u) => u.includes("/v1/signal/incrementality/readout?segment=reason&days=30"))).toBe(true);
+    expect(loaded.segments.cells[0]?.key).toBe("whitespace");
+    expect(loaded.segments.cells[0]?.treated).toEqual({ eligible: 180, converted: 9, ratePct: 5 });
+    expect(loaded.segments.cells[0]?.verdict).toBe("underpowered");
+  });
+
+  it("keeps the whole tab when the segment cut fails", async () => {
+    // A failing (or forbidden) slice must not take the tab down: demand + the global study
+    // remain, and empty cells render the honest collecting-data state.
+    stubFetch(json(demand), json(readout()), json({ title: "boom", status: 500, code: "internal" }, 500));
+    const loaded = await loader(args());
+    expect(loaded.segments.cells).toEqual([]);
+    expect(loaded.demand.requestsConsidered).toBe(12);
+    expect(loaded.incrementality).not.toBeNull();
+  });
+});
+
+// The suite is deliberately DOM-free (see north-shell.test.tsx): static markup, string
+// assertions. Nothing below depends on a post-mount effect.
+const cardMarkup = (cells: SegmentCell[]): string =>
+  renderToStaticMarkup(<SegmentUpliftCard cells={cells} l={labelsIn("en")} locale="en" />);
+
+describe("SegmentUpliftCard", () => {
+  it("renders the real per-segment fields — reason key, both arms, lift, verdict", () => {
+    const html = cardMarkup([
+      segmentCell({
+        key: "whitespace",
+        verdict: "lift_proven",
+        treated: { eligible: 412, converted: 37, ratePct: 10 },
+        holdout: { eligible: 388, converted: 19, ratePct: 4.9 },
+        absoluteLiftPct: 5.1,
+        zScore: 2.4,
+        neededPerArm: null
+      }),
+      segmentCell({ key: "renewal_due", verdict: "underpowered", neededPerArm: 812 })
+    ]);
+    expect(html).toContain("whitespace");
+    expect(html).toContain("renewal_due");
+    expect(html).toContain("412");
+    expect(html).toContain("37");
+    expect(html).toContain("10%");
+    expect(html).toContain("388");
+    expect(html).toContain("19");
+    expect(html).toContain("4.9%");
+    expect(html).toContain("+5.1%");
+    expect(html).toContain("Lift proven");
+    // Semantic table: real column headers, scoped for assistive tech (the ui Table's markup).
+    expect(html).toContain("<th");
+    expect(html).toContain('scope="col"');
+  });
+
+  it("reads a measured loss as an operator alert in words — never an automatic action", () => {
+    const html = cardMarkup([
+      segmentCell({ verdict: "lift_reversed", absoluteLiftPct: -2.5, zScore: -2.2, neededPerArm: null })
+    ]);
+    expect(html).toContain("Lower than the withheld group"); // verdict conveyed by text, not colour alone
+    expect(html).toContain("may be hurting");
+    expect(html).toContain("pause and review");
+    expect(html).toContain("nothing stops automatically");
+    expect(html).toContain("text-danger"); // the repo's alert styling (claim-detail precedent)
+    expect(html).toContain('role="alert"');
+  });
+
+  it("shows an underpowered segment what it still needs, honestly", () => {
+    const html = cardMarkup([segmentCell({ verdict: "underpowered", neededPerArm: 812 })]);
+    expect(html).toContain("Too few people to call it");
+    expect(html).toContain("812");
+    expect(html).not.toContain("may be hurting");
+  });
+
+  it("renders no_holdout and absent cells as a neutral collecting state, not an error", () => {
+    const html = cardMarkup([
+      segmentCell({ verdict: "no_holdout", absoluteLiftPct: null, zScore: null, neededPerArm: null })
+    ]);
+    expect(html).toContain("Collecting data");
+    expect(html).toContain("No holdout configured");
+    expect(html).not.toContain("text-danger");
+    expect(cardMarkup([])).toContain("No segments yet");
   });
 });
